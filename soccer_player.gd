@@ -134,7 +134,8 @@ func to_kickoff() -> void:
 	exhausted = false
 
 
-const ROOM_ORIGIN := Vector3(300.0, 0.0, 0.0)   # keep in sync with ORIGIN in ready_room.gd
+const ROOM_ORIGIN := Vector3(25.0, 0.2, 0.0)   # keep in sync with ORIGIN in ready_room.gd
+const ROOM_ROTATION_Y := PI / 2.0
 
 
 func _in_prematch() -> bool:
@@ -147,8 +148,9 @@ func _place_in_room() -> void:
 	var ids := _teams().keys()
 	ids.sort()
 	var idx := maxi(ids.find(str(name).to_int()), 0)
-	position = ROOM_ORIGIN + Vector3(-2.5 + float(idx % 6), 0.2, 2.6 - floorf(idx / 6.0))
-	rotation.y = 0.0
+	var room_offset := Vector3(-0.4 + float(idx % 2) * 0.8, 0.2, 2.6 - floorf(idx / 2.0) * 1.2)
+	position = ROOM_ORIGIN + Basis(Vector3.UP, ROOM_ROTATION_Y) * room_offset
+	rotation.y = ROOM_ROTATION_Y
 
 
 func to_room() -> void:

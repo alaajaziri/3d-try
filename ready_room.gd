@@ -1,73 +1,49 @@
 extends Node3D
-# Pre-match "get ready" room, built in code and placed far away from the pitch.
-# Phase 1: countdown (10 s) while the portal is dim and locked.
-# Phase 2: the portal opens. Walk into it (or get pulled in after OPEN_GRACE seconds).
+# Pre-match room, built beside the pitch with an open passage into the field.
 
-signal countdown_finished
+signal portal_opened
+signal portal_crossed
 
-const ORIGIN := Vector3(300.0, 0.0, 0.0)   # keep in sync with ROOM_ORIGIN in soccer_player.gd
-const OPEN_GRACE := 5.0
+const ORIGIN := Vector3(25.0, 0.2, 0.0)   # keep in sync with ROOM_ORIGIN in soccer_player.gd
+const ROOM_ROTATION_Y := PI / 2.0
 const SCREEN_SIZE := Vector2(1.6, 2.4)
 const SCREEN_POS := Vector3(0.0, 1.35, -3.96)
-const BLISS_SHADER := preload("res://portal_bliss.gdshader")
+const PORTAL_LIFETIME := 2.0
 
-var countdown := 10.0
-var grace := OPEN_GRACE
 var portal_open := false
 var entered := false
 
 var label: Label
-var fade: ColorRect
 var area: Area3D
+var closed_door: StaticBody3D
 var light: OmniLight3D
-var screen_mat: ShaderMaterial
 var frame_mat: StandardMaterial3D
+var room_shell: Node3D
 
 
 func _ready() -> void:
 	position = ORIGIN
+	rotation.y = ROOM_ROTATION_Y
 	_build_room()
 	_build_portal()
 	_build_ui()
-
-
-func _process(delta: float) -> void:
-	if entered:
-		return
-	if not portal_open:
-		countdown = maxf(countdown - delta, 0.0)
-		label.text = "PORTAL OPENS IN %d" % ceili(countdown)
-		if countdown <= 0.0:
-			_open_portal()
-		return
-	grace -= delta
-	if grace <= 0.0:
-		_enter(_local_player())
+	call_deferred("_open_portal")
 
 
 func _open_portal() -> void:
 	portal_open = true
-	label.text = "STEP INTO THE PORTAL"
+	label.text = "WALK THROUGH TO THE FIELD"
 	area.monitoring = true
+	closed_door.queue_free()
 	var t := create_tween().set_parallel(true)
 	t.tween_property(light, "light_energy", 5.0, 1.5)
 	t.tween_property(frame_mat, "emission_energy_multiplier", 3.0, 1.5)
-	t.tween_method(func(v: float) -> void: screen_mat.set_shader_parameter("glow", v), 0.3, 1.0, 1.5)
-	countdown_finished.emit()
+	portal_opened.emit()
 
 
 func _on_body_entered(body: Node3D) -> void:
-	if body.has_method("to_kickoff") and body.is_multiplayer_authority():
+	if body.is_multiplayer_authority():
 		_enter(body)
-
-
-func _local_player() -> Node3D:
-	var players = get_parent().get("players")
-	if players != null:
-		for p in players.get_children():
-			if p.is_multiplayer_authority():
-				return p
-	return null
 
 
 func _enter(body: Node3D) -> void:
@@ -75,13 +51,12 @@ func _enter(body: Node3D) -> void:
 		return
 	entered = true
 	label.hide()
+	area.set_deferred("monitoring", false)
+	portal_crossed.emit()
+	room_shell.hide()
+	room_shell.queue_free()
 	var t := create_tween()
-	t.tween_property(fade, "color:a", 1.0, 0.35)
-	t.tween_callback(func() -> void:
-		if is_instance_valid(body):
-			body.to_kickoff()
-	)
-	t.tween_property(fade, "color:a", 0.0, 0.6)
+	t.tween_interval(PORTAL_LIFETIME)
 	t.tween_callback(queue_free)
 
 
@@ -101,7 +76,7 @@ func _mat(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 func _solid(size: Vector3, pos: Vector3, color: Color) -> void:
 	var body := StaticBody3D.new()
 	body.position = pos
-	add_child(body)
+	room_shell.add_child(body)
 	var shape := CollisionShape3D.new()
 	var box := BoxShape3D.new()
 	box.size = size
@@ -112,6 +87,7 @@ func _solid(size: Vector3, pos: Vector3, color: Color) -> void:
 	bm.size = size
 	mesh.mesh = bm
 	mesh.material_override = _mat(color)
+	mesh.layers = 2
 	body.add_child(mesh)
 
 
@@ -122,14 +98,20 @@ func _prop(size: Vector3, pos: Vector3, color: Color, emission: float = 0.0) -> 
 	mesh.mesh = bm
 	mesh.material_override = _mat(color, emission)
 	mesh.position = pos
-	add_child(mesh)
+	mesh.layers = 2
+	room_shell.add_child(mesh)
 
 
 func _build_room() -> void:
+	room_shell = Node3D.new()
+	room_shell.name = "RoomShell"
+	add_child(room_shell)
 	var wall := Color(0.05, 0.06, 0.09)
 	_solid(Vector3(8.4, 0.2, 8.4), Vector3(0, -0.1, 0), Color(0.09, 0.1, 0.14))      # floor
 	_solid(Vector3(8.4, 0.2, 8.4), Vector3(0, 3.3, 0), wall)                          # ceiling
-	_solid(Vector3(8.4, 3.2, 0.2), Vector3(0, 1.6, -4.1), wall)                       # back wall (portal)
+	_solid(Vector3(3.3, 3.2, 0.2), Vector3(-2.55, 1.6, -4.1), wall)                   # back wall sides
+	_solid(Vector3(3.3, 3.2, 0.2), Vector3(2.55, 1.6, -4.1), wall)
+	_solid(Vector3(1.8, 0.6, 0.2), Vector3(0, 2.9, -4.1), wall)                      # doorway header
 	_solid(Vector3(8.4, 3.2, 0.2), Vector3(0, 1.6, 4.1), wall)                        # front wall
 	_solid(Vector3(0.2, 3.2, 8.4), Vector3(-4.1, 1.6, 0), wall)                       # left wall
 	_solid(Vector3(0.2, 3.2, 8.4), Vector3(4.1, 1.6, 0), Color(0.12, 0.14, 0.19))     # right wall
@@ -142,16 +124,14 @@ func _build_room() -> void:
 
 
 func _build_portal() -> void:
-	screen_mat = ShaderMaterial.new()
-	screen_mat.shader = BLISS_SHADER
-	screen_mat.set_shader_parameter("glow", 0.3)
-	var screen := MeshInstance3D.new()
-	var quad := QuadMesh.new()
-	quad.size = SCREEN_SIZE
-	screen.mesh = quad
-	screen.material_override = screen_mat
-	screen.position = SCREEN_POS
-	add_child(screen)
+	closed_door = StaticBody3D.new()
+	closed_door.position = SCREEN_POS
+	var door_shape := CollisionShape3D.new()
+	var door_box := BoxShape3D.new()
+	door_box.size = Vector3(SCREEN_SIZE.x, SCREEN_SIZE.y, 0.12)
+	door_shape.shape = door_box
+	closed_door.add_child(door_shape)
+	add_child(closed_door)
 
 	# glowing white frame
 	frame_mat = _mat(Color(0.85, 0.93, 1.0), 0.8)
@@ -170,6 +150,7 @@ func _build_portal() -> void:
 		bar.mesh = bm
 		bar.material_override = frame_mat
 		bar.position = SCREEN_POS + b[1] + Vector3(0, 0, 0.02)
+		bar.layers = 4
 		add_child(bar)
 
 	# blue-white light spilling onto the desk and the floor
@@ -180,10 +161,11 @@ func _build_portal() -> void:
 	light.position = Vector3(0, 1.4, -2.8)
 	add_child(light)
 
-	# trigger in front of the screen, locked until the countdown ends
+	# Detect the player after they pass through the side barrier.
 	area = Area3D.new()
 	area.monitoring = false
-	area.position = Vector3(0, 1.2, -3.4)
+	area.collision_mask = 2
+	area.position = Vector3(0, 1.2, -5.3)
 	var shape := CollisionShape3D.new()
 	var box := BoxShape3D.new()
 	box.size = Vector3(1.8, 2.4, 1.0)
@@ -207,13 +189,4 @@ func _build_ui() -> void:
 	label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	label.offset_top = 60
 	label.offset_bottom = 130
-	label.text = "PORTAL OPENS IN %d" % ceili(countdown)
-
-	var fade_layer := CanvasLayer.new()
-	fade_layer.layer = 20
-	add_child(fade_layer)
-	fade = ColorRect.new()
-	fade.color = Color(0.85, 0.93, 1.0, 0.0)
-	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	fade_layer.add_child(fade)
-	fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	label.text = "WALK THROUGH TO THE FIELD"

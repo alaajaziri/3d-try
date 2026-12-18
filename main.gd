@@ -10,8 +10,6 @@ const PITCH_L := 70.0  # size on Z
 const MARK := PITCH_L / 100.0  # scales the boxes, circle and spots with the pitch
 const SFX_SCRIPT := preload("res://sfx.gd")
 const READY_ROOM_SCRIPT := preload("res://ready_room.gd")
-const PREMATCH_TIME := 10.0   # seconds in the ready room before the portal opens
-
 const GRASS_TUFTS := 60000                   # more = thicker grass, but slower
 const CLOUD_WIND := Vector3(3.0, 0.0, 0.8)  # cloud speed in meters per second
 const CLOUD_WRAP := 165.0
@@ -784,18 +782,18 @@ func _begin_prematch() -> void:
 	match_active = false
 	match_over = false
 	_set_match_state.rpc(match_minutes, goal_limit, time_remaining, blue_score, orange_score, false, false)
-	_start_prematch.rpc(PREMATCH_TIME)
+	_start_prematch.rpc()
 
 
 @rpc("authority", "call_local", "reliable")
-func _start_prematch(seconds: float) -> void:
+func _start_prematch() -> void:
 	prematch = true
 	if is_instance_valid(ready_room):
 		ready_room.queue_free()
 	ready_room = READY_ROOM_SCRIPT.new()
 	ready_room.name = "ReadyRoom"
-	ready_room.countdown = seconds
-	ready_room.countdown_finished.connect(_on_prematch_finished)
+	ready_room.portal_opened.connect(_on_portal_opened)
+	ready_room.portal_crossed.connect(_on_portal_crossed)
 	_add_world_node(ready_room)
 	if players != null:
 		for p in players.get_children():
@@ -803,10 +801,21 @@ func _start_prematch(seconds: float) -> void:
 				p.to_room()
 
 
-func _on_prematch_finished() -> void:
-	# The portal just opened: the match clock starts now.
+func _on_portal_opened() -> void:
+	# The portal opens immediately, so the match clock starts with it.
 	if multiplayer.is_server():
 		_begin_match(true)
+
+
+func _on_portal_crossed() -> void:
+	_add_box(
+		Vector3(PITCH_W / 2.0 + 0.5, 1.3, 0.0),
+		Vector3(1.5, 2.6, 2.2),
+		Color.WHITE,
+		false,
+		true
+	)
+	_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, 0.0), PI / 2.0)
 
 
 func _begin_match(from_prematch: bool = false) -> void:
@@ -1280,7 +1289,14 @@ func _build_pitch() -> void:
 		_add_box(Vector3(-hw / 2.0 - 2.0, wall_h / 2.0, end_z), Vector3(hw - 3.0, wall_h, 1.5), white, false, true)
 		_add_box(Vector3(hw / 2.0 + 2.0, wall_h / 2.0, end_z), Vector3(hw - 3.0, wall_h, 1.5), white, false, true)
 	_add_box(Vector3(-hw - 0.5, wall_h / 2.0, 0), Vector3(1.5, wall_h, PITCH_L + 2.0), white, false, true)
-	_add_box(Vector3(hw + 0.5, wall_h / 2.0, 0), Vector3(1.5, wall_h, PITCH_L + 2.0), white, false, true)
+	var portal_gap_width := 2.2
+	var side_wall_length := PITCH_L + 2.0
+	var side_segment_length := (side_wall_length - portal_gap_width) / 2.0
+	var side_segment_offset := (side_wall_length + portal_gap_width) / 4.0
+	var side_wall_x := hw + 0.5
+	_add_box(Vector3(side_wall_x, wall_h / 2.0, -side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
+	_add_box(Vector3(side_wall_x, wall_h / 2.0, side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
+	_add_box(Vector3(side_wall_x, (2.6 + wall_h) / 2.0, 0), Vector3(1.5, wall_h - 2.6, portal_gap_width), white, false, true)
 
 	_add_goal(-hl + 0.5)
 	_add_goal(hl - 0.5)
@@ -1410,7 +1426,8 @@ func _build_barriers() -> void:
 	for i in range(side_count):
 		var z := -((side_count - 1) * segment_length) / 2.0 + i * segment_length
 		_add_barrier(Vector3(-PITCH_W / 2.0 - 0.35, 0.0, z), PI / 2.0)
-		_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, z), PI / 2.0)
+		if not is_zero_approx(z):
+			_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, z), PI / 2.0)
 	var end_count := int((PITCH_W - 8.0) / segment_length / 2.0)
 	for i in range(end_count):
 		var x := -PITCH_W / 2.0 + segment_length / 2.0 + i * segment_length

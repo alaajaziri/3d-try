@@ -1,0 +1,56 @@
+extends Node
+# Autoload "Network": creates / closes the ENet connection.
+# In Godot 4 the multiplayer signals live on `multiplayer`, not on get_tree().
+
+const DEFAULT_PORT := 28960
+const MAX_CLIENTS := 8
+
+# Kept so the old Network_setup.gd does not break if you open it.
+var ip_address := ""
+
+
+func create_server(port: int = DEFAULT_PORT) -> int:
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(port, MAX_CLIENTS)
+	if err == OK:
+		multiplayer.multiplayer_peer = peer
+	return err
+
+
+func join_server(ip: String = "", port: int = DEFAULT_PORT) -> int:
+	if ip == "":
+		ip = ip_address
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip, port)
+	if err == OK:
+		multiplayer.multiplayer_peer = peer
+	return err
+
+
+func leave() -> void:
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		multiplayer.multiplayer_peer.close()
+	multiplayer.multiplayer_peer = null
+
+
+# Local IPv4 addresses of this PC (what other players on the same Wi-Fi / VPN type in).
+func get_local_ips() -> PackedStringArray:
+	var result := PackedStringArray()
+	for address in IP.get_local_addresses():
+		if address.count(".") == 3 and not address.begins_with("127.") and not address.begins_with("169.254."):
+			result.append(address)
+	return result
+
+
+# Optional: asks the router to open the port (UPnP). Returns the public IP, or "" if it failed.
+# Never crashes the game, unlike the old assert() version.
+func open_port_upnp(port: int = DEFAULT_PORT) -> String:
+	var upnp := UPNP.new()
+	if upnp.discover() != UPNP.UPNP_RESULT_SUCCESS:
+		return ""
+	var gateway := upnp.get_gateway()
+	if gateway == null or not gateway.is_valid_gateway():
+		return ""
+	if upnp.add_port_mapping(port, port, "3D Soccer", "UDP") != UPNP.UPNP_RESULT_SUCCESS:
+		return ""
+	return upnp.query_external_address()

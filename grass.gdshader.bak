@@ -1,0 +1,33 @@
+shader_type spatial;
+render_mode cull_back, diffuse_burley, specular_schlick_ggx;
+
+uniform vec3 grass_dark : source_color = vec3(0.018, 0.17, 0.028);
+uniform vec3 grass_light : source_color = vec3(0.075, 0.34, 0.052);
+
+float hash21(vec2 p) {
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise2d(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+void fragment() {
+	vec2 uv = UV;
+	float broad_patches = noise2d(uv * vec2(34.0, 56.0));
+	float turf_grain = noise2d(uv * vec2(260.0, 420.0));
+	float fine_blades = noise2d(uv * vec2(920.0, 1480.0));
+	float texture_mix = clamp(broad_patches * 0.35 + turf_grain * 0.43 + fine_blades * 0.22, 0.0, 1.0);
+	float stripe = mod(floor(uv.y * 16.0), 2.0);
+	vec3 grass = mix(grass_dark, grass_light, 0.16 + texture_mix * 0.58);
+	grass *= mix(0.88, 1.02, stripe);
+	ALBEDO = grass;
+	ROUGHNESS = 0.98;
+}

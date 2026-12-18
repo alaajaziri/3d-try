@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://dljp5xys8dmxa"]
+
+[ext_resource type="Script" path="res://soccer_ball.gd" id="1_ball"]
+
+[node name="Ball" type="RigidBody3D"]
+script = ExtResource("1_ball")

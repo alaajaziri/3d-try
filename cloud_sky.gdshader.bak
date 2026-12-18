@@ -1,0 +1,13 @@
+shader_type sky;
+
+uniform vec3 zenith_color : source_color = vec3(0.045, 0.22, 0.64);
+uniform vec3 horizon_color : source_color = vec3(0.30, 0.58, 0.86);
+uniform vec3 below_horizon_color : source_color = vec3(0.20, 0.36, 0.52);
+
+void sky() {
+	vec3 direction = normalize(EYEDIR);
+	float height = max(direction.y, 0.0);
+	vec3 blue_sky = mix(horizon_color, zenith_color, pow(height, 0.72));
+	float sky_mask = smoothstep(-0.16, 0.035, direction.y);
+	COLOR = mix(below_horizon_color, blue_sky, sky_mask);
+}

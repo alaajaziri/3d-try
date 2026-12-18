@@ -1,0 +1,294 @@
+func _get_ui_theme() -> Theme:
+	if ui_theme == null:
+		ui_theme = _make_ui_theme()
+	return ui_theme
+
+
+func _box_style(bg: Color, border: Color = Color(0, 0, 0, 0), border_w: int = 0, radius: int = 12, pad_h: int = 12, pad_v: int = 12) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad_h
+	sb.content_margin_right = pad_h
+	sb.content_margin_top = pad_v
+	sb.content_margin_bottom = pad_v
+	return sb
+
+
+func _make_ui_theme() -> Theme:
+	var t := Theme.new()
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray(["Segoe UI", "Helvetica Neue", "Arial"])
+	font.font_weight = 600
+	t.default_font = font
+	t.default_font_size = 18
+	t.set_color("font_color", "Label", UI_TEXT)
+
+	var normal := _box_style(Color(0.13, 0.17, 0.25), Color(1, 1, 1, 0.10), 1, 12, 18, 10)
+	var hover := _box_style(Color(0.17, 0.24, 0.34), UI_ACCENT, 1, 12, 18, 10)
+	var pressed := _box_style(Color(0.09, 0.13, 0.19), UI_ACCENT, 1, 12, 18, 10)
+	var disabled := _box_style(Color(0.1, 0.12, 0.16, 0.6), Color(1, 1, 1, 0.05), 1, 12, 18, 10)
+	for type_name in ["Button", "OptionButton"]:
+		t.set_stylebox("normal", type_name, normal)
+		t.set_stylebox("hover", type_name, hover)
+		t.set_stylebox("pressed", type_name, pressed)
+		t.set_stylebox("disabled", type_name, disabled)
+		t.set_stylebox("focus", type_name, StyleBoxEmpty.new())
+		t.set_color("font_color", type_name, UI_TEXT)
+		t.set_color("font_hover_color", type_name, Color.WHITE)
+		t.set_color("font_pressed_color", type_name, Color.WHITE)
+		t.set_color("font_focus_color", type_name, UI_TEXT)
+		t.set_font_size("font_size", type_name, 18)
+
+	t.set_type_variation("PrimaryButton", "Button")
+	t.set_stylebox("normal", "PrimaryButton", _box_style(UI_ACCENT, Color(0, 0, 0, 0), 0, 12, 18, 12))
+	t.set_stylebox("hover", "PrimaryButton", _box_style(Color(0.3, 0.88, 0.54), Color(0, 0, 0, 0), 0, 12, 18, 12))
+	t.set_stylebox("pressed", "PrimaryButton", _box_style(Color(0.12, 0.6, 0.32), Color(0, 0, 0, 0), 0, 12, 18, 12))
+	t.set_color("font_color", "PrimaryButton", Color(0.03, 0.1, 0.05))
+	t.set_color("font_hover_color", "PrimaryButton", Color(0.03, 0.1, 0.05))
+	t.set_color("font_pressed_color", "PrimaryButton", Color(0.9, 1.0, 0.92))
+	t.set_color("font_focus_color", "PrimaryButton", Color(0.03, 0.1, 0.05))
+
+	t.set_stylebox("panel", "PopupMenu", _box_style(Color(0.08, 0.11, 0.17, 0.98), Color(1, 1, 1, 0.12), 1, 10, 6, 6))
+	t.set_stylebox("hover", "PopupMenu", _box_style(Color(0.18, 0.46, 0.3, 0.9), Color(0, 0, 0, 0), 0, 6, 6, 4))
+	t.set_color("font_color", "PopupMenu", UI_TEXT)
+	t.set_color("font_hover_color", "PopupMenu", Color.WHITE)
+	t.set_constant("v_separation", "PopupMenu", 8)
+
+	t.set_stylebox("normal", "LineEdit", _box_style(Color(0.06, 0.08, 0.13), Color(1, 1, 1, 0.12), 1, 10, 14, 10))
+	t.set_stylebox("focus", "LineEdit", _box_style(Color(0.06, 0.08, 0.13), UI_ACCENT, 2, 10, 14, 10))
+	t.set_color("font_color", "LineEdit", UI_TEXT)
+	t.set_color("font_placeholder_color", "LineEdit", Color(0.5, 0.56, 0.65))
+	t.set_color("caret_color", "LineEdit", UI_ACCENT)
+	t.set_font_size("font_size", "LineEdit", 18)
+	return t
+
+
+func _section_label(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 13)
+	l.add_theme_color_override("font_color", UI_MUTED)
+	return l
+
+
+func _hud_label(text: String, font_size: int, color: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.5))
+	l.add_theme_constant_override("outline_size", 3)
+	return l
+
+
+func _spacer(height: float) -> Control:
+	var s := Control.new()
+	s.custom_minimum_size = Vector2(0, height)
+	s.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return s
+
+
+func _build_menu() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 10
+	add_child(layer)
+
+	menu = Control.new()
+	menu.theme = _get_ui_theme()
+	layer.add_child(menu)
+	menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	# Dark green-blue gradient background.
+	var gradient := Gradient.new()
+	gradient.colors = PackedColorArray([Color(0.03, 0.05, 0.09), Color(0.06, 0.17, 0.14)])
+	gradient.offsets = PackedFloat32Array([0.0, 1.0])
+	var gradient_tex := GradientTexture2D.new()
+	gradient_tex.gradient = gradient
+	gradient_tex.fill = GradientTexture2D.FILL_LINEAR
+	gradient_tex.fill_from = Vector2(0.2, 0.0)
+	gradient_tex.fill_to = Vector2(0.8, 1.0)
+	gradient_tex.width = 256
+	gradient_tex.height = 256
+	var bg := TextureRect.new()
+	bg.texture = gradient_tex
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
+	menu.add_child(bg)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var center := CenterContainer.new()
+	menu.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(520, 0)
+	card.add_theme_stylebox_override("panel", _box_style(UI_PANEL, Color(1, 1, 1, 0.08), 1, 22, 32, 28))
+	center.add_child(card)
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	card.add_child(box)
+
+	var title := Label.new()
+	title.text = "3D SOCCER"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 48)
+	title.add_theme_color_override("font_color", UI_TEXT)
+	box.add_child(title)
+
+	var subtitle := Label.new()
+	subtitle.text = "Host a match or join a friend"
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	subtitle.add_theme_font_size_override("font_size", 16)
+	subtitle.add_theme_color_override("font_color", UI_MUTED)
+	box.add_child(subtitle)
+	box.add_child(_spacer(10))
+
+	box.add_child(_section_label("MATCH LENGTH"))
+	time_limit_option = OptionButton.new()
+	for minutes in [5, 10, 15, 20, 30, 45]:
+		time_limit_option.add_item("%d minutes" % minutes, minutes)
+	time_limit_option.select(1)
+	time_limit_option.custom_minimum_size = Vector2(0, 46)
+	box.add_child(time_limit_option)
+
+	box.add_child(_section_label("GOAL LIMIT"))
+	goal_limit_option = OptionButton.new()
+	goal_limit_option.add_item("No goal limit", 0)
+	goal_limit_option.add_item("First to 3", 3)
+	goal_limit_option.add_item("First to 5", 5)
+	goal_limit_option.add_item("First to 10", 10)
+	goal_limit_option.select(2)
+	goal_limit_option.custom_minimum_size = Vector2(0, 46)
+	box.add_child(goal_limit_option)
+
+	box.add_child(_spacer(8))
+	box.add_child(_section_label("HOST IP ADDRESS"))
+	ip_edit = LineEdit.new()
+	ip_edit.text = "127.0.0.1"
+	ip_edit.placeholder_text = "Host IP address"
+	ip_edit.custom_minimum_size = Vector2(0, 46)
+	box.add_child(ip_edit)
+
+	var join_btn := Button.new()
+	join_btn.text = "Join game"
+	join_btn.custom_minimum_size = Vector2(0, 50)
+	join_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	join_btn.pressed.connect(_on_join_pressed)
+	box.add_child(join_btn)
+
+	box.add_child(_spacer(8))
+
+	var host_btn := Button.new()
+	host_btn.text = "Host game (LAN / VPN)"
+	host_btn.theme_type_variation = "PrimaryButton"
+	host_btn.custom_minimum_size = Vector2(0, 52)
+	host_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	host_btn.pressed.connect(_on_host_pressed.bind(false))
+	box.add_child(host_btn)
+
+	var upnp_btn := Button.new()
+	upnp_btn.text = "Host game + open router port (UPnP)"
+	upnp_btn.custom_minimum_size = Vector2(0, 50)
+	upnp_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	upnp_btn.pressed.connect(_on_host_pressed.bind(true))
+	box.add_child(upnp_btn)
+
+	status = Label.new()
+	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	status.add_theme_font_size_override("font_size", 15)
+	status.add_theme_color_override("font_color", Color(1.0, 0.78, 0.4))
+	box.add_child(status)
+
+
+func _build_hud() -> void:
+	var ui := _get_ui_theme()
+	var hud_layer := CanvasLayer.new()
+	hud_layer.layer = 5
+
+	var margin := MarginContainer.new()
+	margin.theme = ui
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for side in ["left", "top", "right", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 14)
+	hud_layer.add_child(margin)
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	# Scoreboard (top centre): BLUE  score  clock  score  ORANGE
+	var board := PanelContainer.new()
+	board.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	board.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	board.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	board.add_theme_stylebox_override("panel", _box_style(Color(0.04, 0.06, 0.1, 0.8), Color(1, 1, 1, 0.12), 1, 16, 22, 8))
+	margin.add_child(board)
+
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 16)
+	board.add_child(row)
+
+	row.add_child(_hud_label("BLUE", 16, UI_BLUE))
+	score_blue_label = _hud_label("0", 40, Color.WHITE)
+	score_blue_label.custom_minimum_size = Vector2(52, 0)
+	row.add_child(score_blue_label)
+
+	var middle := VBoxContainer.new()
+	middle.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	middle.custom_minimum_size = Vector2(120, 0)
+	middle.add_theme_constant_override("separation", -2)
+	clock_label = _hud_label("00:00", 26, UI_TEXT)
+	goal_rule_label = _hud_label("", 12, UI_MUTED)
+	middle.add_child(clock_label)
+	middle.add_child(goal_rule_label)
+	row.add_child(middle)
+
+	score_orange_label = _hud_label("0", 40, Color.WHITE)
+	score_orange_label.custom_minimum_size = Vector2(52, 0)
+	row.add_child(score_orange_label)
+	row.add_child(_hud_label("ORANGE", 16, UI_ORANGE))
+
+	# Info + controls (bottom left). Press H to hide it.
+	hud = Label.new()
+	hud.add_theme_font_size_override("font_size", 14)
+	hud.add_theme_color_override("font_color", Color(0.85, 0.9, 0.96))
+	info_panel = PanelContainer.new()
+	info_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	info_panel.size_flags_vertical = Control.SIZE_SHRINK_END
+	info_panel.add_theme_stylebox_override("panel", _box_style(Color(0.04, 0.06, 0.1, 0.62), Color(1, 1, 1, 0.08), 1, 12, 14, 10))
+	info_panel.add_child(hud)
+	margin.add_child(info_panel)
+
+	# Goal / kick-off banner and the "Play again" button.
+	goal_banner = Label.new()
+	goal_banner.set_anchors_preset(Control.PRESET_CENTER)
+	goal_banner.position = Vector2(-340, -90)
+	goal_banner.size = Vector2(680, 150)
+	goal_banner.pivot_offset = Vector2(340, 75)
+	goal_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	goal_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	goal_banner.add_theme_font_size_override("font_size", 64)
+	goal_banner.add_theme_color_override("font_color", Color(1.0, 0.88, 0.25))
+	goal_banner.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.08))
+	goal_banner.add_theme_constant_override("outline_size", 12)
+	goal_banner.hide()
+	hud_layer.add_child(goal_banner)
+
+	replay_button = Button.new()
+	replay_button.theme = ui
+	replay_button.theme_type_variation = "PrimaryButton"
+	replay_button.text = "Play again"
+	replay_button.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	replay_button.position = Vector2(-100, -100)
+	replay_button.size = Vector2(200, 52)
+	replay_button.pressed.connect(_on_replay_pressed)
+	replay_button.hide()
+	hud_layer.add_child(replay_button)
+	_add_world_node(hud_layer)
+
+

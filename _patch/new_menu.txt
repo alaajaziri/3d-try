@@ -1,0 +1,442 @@
+# ---------------------------------------------------------------- floating island
+
+func _island_ring_point(angle: float, half_w: float, half_l: float) -> Vector2:
+	# Squarish rounded-rectangle outline, so the island follows the pitch shape.
+	var c := cos(angle)
+	var s := sin(angle)
+	return Vector2(signf(c) * sqrt(absf(c)) * half_w, signf(s) * sqrt(absf(s)) * half_l)
+
+
+func _island_face_color(ring: int, rng: RandomNumberGenerator) -> Color:
+	var base: Color
+	if ring == 0:
+		base = Color(0.34, 0.58, 0.16)   # grassy lip
+	elif ring == 1:
+		base = Color(0.46, 0.34, 0.22)   # dirt band
+	else:
+		var k := clampf(float(ring - 2) / 3.0, 0.0, 1.0)
+		base = Color(0.50, 0.55, 0.64).lerp(Color(0.30, 0.34, 0.46), k)   # rock, darker towards the tip
+	var v := rng.randf_range(-0.05, 0.05)
+	return Color(clampf(base.r + v, 0.0, 1.0), clampf(base.g + v, 0.0, 1.0), clampf(base.b + v, 0.0, 1.0))
+
+
+func _island_tri(verts: Array, norms: Array, cols: Array, p0: Vector3, p1: Vector3, p2: Vector3, outward: Vector3, color: Color) -> void:
+	# Flat-shaded triangle: its own normal, wound so the outside faces out.
+	var out_dir := outward
+	if out_dir == Vector3.ZERO:
+		var cen := (p0 + p1 + p2) / 3.0
+		out_dir = Vector3(cen.x, 0.0, cen.z)
+	var n := (p2 - p0).cross(p1 - p0)
+	if n.dot(out_dir) < 0.0:
+		var tmp := p1
+		p1 = p2
+		p2 = tmp
+		n = -n
+	n = n.normalized()
+	for p in [p0, p1, p2]:
+		verts.append(p)
+		norms.append(n)
+		cols.append(color)
+
+
+func _make_island_mesh(half_w: float, half_l: float, depth: float, rng_seed: int) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = rng_seed
+	var sides := 32
+	var scales: Array[float] = [1.0, 0.97, 0.82, 0.62, 0.42, 0.22]
+	var drops: Array[float] = [0.0, 0.05, 0.2, 0.42, 0.68, 0.87]
+	var rings: Array = []
+	for r in range(scales.size()):
+		var ring: Array = []
+		for i in range(sides):
+			var angle := TAU * float(i) / float(sides)
+			var p := _island_ring_point(angle, half_w, half_l) * scales[r]
+			var wobble := 1.0
+			var y := -0.04 - depth * drops[r]
+			if r >= 1:
+				wobble = 1.0 + rng.randf_range(-0.06, 0.06)
+			if r >= 2:
+				y += rng.randf_range(-0.03, 0.03) * depth
+			ring.append(Vector3(p.x * wobble, y, p.y * wobble))
+		rings.append(ring)
+
+	var verts: Array = []
+	var norms: Array = []
+	var cols: Array = []
+	var center_top := Vector3(0.0, -0.04, 0.0)
+	var ring_count := rings.size()
+	for i in range(sides):
+		var j := (i + 1) % sides
+		# flat top, hidden under the pitch and visible around it
+		_island_tri(verts, norms, cols, center_top, rings[0][i], rings[0][j], Vector3.UP, Color(0.30, 0.55, 0.16))
+		for r in range(ring_count - 1):
+			var a: Vector3 = rings[r][i]
+			var b: Vector3 = rings[r][j]
+			var c: Vector3 = rings[r + 1][i]
+			var d: Vector3 = rings[r + 1][j]
+			_island_tri(verts, norms, cols, a, b, c, Vector3.ZERO, _island_face_color(r, rng))
+			_island_tri(verts, norms, cols, b, d, c, Vector3.ZERO, _island_face_color(r, rng))
+	var tip := Vector3(rng.randf_range(-0.8, 0.8), -depth, rng.randf_range(-0.8, 0.8))
+	for i in range(sides):
+		var j := (i + 1) % sides
+		_island_tri(verts, norms, cols, rings[ring_count - 1][i], rings[ring_count - 1][j], tip, Vector3.ZERO, _island_face_color(ring_count - 1, rng))
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(verts)
+	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(norms)
+	arrays[Mesh.ARRAY_COLOR] = PackedColorArray(cols)
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
+func _island_material() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	m.roughness = 0.95
+	return m
+
+
+func _build_island() -> void:
+	# A chunk of earth hanging under the pitch, plus a few small floating rocks.
+	var mat := _island_material()
+	var island := MeshInstance3D.new()
+	island.name = "FloatingIsland"
+	island.mesh = _make_island_mesh(PITCH_W / 2.0 + 7.0, PITCH_L / 2.0 + 8.0, 34.0, 7)
+	island.material_override = mat
+	island.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_add_world_node(island)
+
+	var floaters := [
+		[Vector3(-60.0, -5.0, -30.0), 5.0, 4.0, 7.0, 31],
+		[Vector3(62.0, -2.0, 22.0), 4.0, 5.5, 8.0, 32],
+		[Vector3(-42.0, -10.0, 62.0), 3.5, 3.0, 6.0, 33],
+		[Vector3(46.0, -8.0, -64.0), 6.0, 4.5, 9.0, 34],
+		[Vector3(72.0, -14.0, -4.0), 2.8, 2.5, 5.0, 35],
+	]
+	for f in floaters:
+		var islet := MeshInstance3D.new()
+		islet.mesh = _make_island_mesh(float(f[1]), float(f[2]), float(f[3]), int(f[4]))
+		islet.material_override = mat
+		islet.position = f[0]
+		islet.rotation.y = float(f[4]) * 0.7
+		islet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_add_world_node(islet)
+
+
+# ---------------------------------------------------------------- menu (sky style)
+
+const MENU_WHITE := Color(1, 1, 1)
+const MENU_INK := Color(0.08, 0.17, 0.5)
+
+
+func _make_menu_theme() -> Theme:
+	var t := Theme.new()
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray(["Bahnschrift", "Agency FB", "Segoe UI", "Arial"])
+	font.font_weight = 600
+	t.default_font = font
+	t.default_font_size = 22
+	t.set_color("font_color", "Label", MENU_WHITE)
+
+	var normal := _box_style(Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.85), 2, 0, 14, 6)
+	var hover := _box_style(Color(1, 1, 1, 0.96), MENU_WHITE, 2, 0, 14, 6)
+	var pressed := _box_style(Color(0.8, 0.9, 1.0, 1.0), MENU_WHITE, 2, 0, 14, 6)
+	t.set_stylebox("normal", "Button", normal)
+	t.set_stylebox("hover", "Button", hover)
+	t.set_stylebox("pressed", "Button", pressed)
+	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
+	t.set_color("font_color", "Button", MENU_WHITE)
+	t.set_color("font_hover_color", "Button", MENU_INK)
+	t.set_color("font_pressed_color", "Button", MENU_INK)
+	t.set_color("font_focus_color", "Button", MENU_WHITE)
+	t.set_font_size("font_size", "Button", 22)
+
+	t.set_stylebox("normal", "LineEdit", _box_style(Color(0.0, 0.05, 0.25, 0.28), Color(1, 1, 1, 0.6), 2, 0, 14, 8))
+	t.set_stylebox("focus", "LineEdit", _box_style(Color(0.0, 0.05, 0.25, 0.4), MENU_WHITE, 2, 0, 14, 8))
+	t.set_color("font_color", "LineEdit", MENU_WHITE)
+	t.set_color("font_placeholder_color", "LineEdit", Color(1, 1, 1, 0.5))
+	t.set_color("caret_color", "LineEdit", MENU_WHITE)
+	t.set_font_size("font_size", "LineEdit", 22)
+	return t
+
+
+func _menu_line() -> ColorRect:
+	var line := ColorRect.new()
+	line.color = Color(1, 1, 1, 0.8)
+	line.custom_minimum_size = Vector2(0, 2)
+	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return line
+
+
+func _menu_caption(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 14)
+	l.add_theme_color_override("font_color", Color(1, 1, 1, 0.65))
+	return l
+
+
+func _menu_button(text: String, font_size: int, min_size: Vector2) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = min_size
+	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	b.add_theme_font_size_override("font_size", font_size)
+	return b
+
+
+func _menu_selector(caption: String, option: OptionButton) -> Control:
+	# "<  value  >" row. The hidden OptionButton still holds the real choice.
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	row.custom_minimum_size = Vector2(0, 54)
+	option.hide()
+	row.add_child(option)
+	var left := _menu_button("‹", 34, Vector2(52, 52))
+	row.add_child(left)
+	var mid := VBoxContainer.new()
+	mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mid.alignment = BoxContainer.ALIGNMENT_CENTER
+	mid.add_theme_constant_override("separation", -2)
+	mid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var cap := _menu_caption(caption)
+	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	mid.add_child(cap)
+	var value := Label.new()
+	value.text = option.get_item_text(option.selected)
+	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	value.add_theme_font_size_override("font_size", 26)
+	mid.add_child(value)
+	row.add_child(mid)
+	var right := _menu_button("›", 34, Vector2(52, 52))
+	row.add_child(right)
+	var step := func(dir: int) -> void:
+		var idx := posmod(option.selected + dir, option.item_count)
+		option.select(idx)
+		value.text = option.get_item_text(idx)
+		option.item_selected.emit(idx)
+	left.pressed.connect(step.bind(-1))
+	right.pressed.connect(step.bind(1))
+	return row
+
+
+func _menu_cloud(parent: Control, cx: float, cy: float, w: float, h: float, alpha: float) -> void:
+	var g := Gradient.new()
+	g.colors = PackedColorArray([Color(1, 1, 1, alpha), Color(1, 1, 1, 0.0)])
+	g.offsets = PackedFloat32Array([0.0, 1.0])
+	var tex := GradientTexture2D.new()
+	tex.gradient = g
+	tex.fill = GradientTexture2D.FILL_RADIAL
+	tex.fill_from = Vector2(0.5, 0.5)
+	tex.fill_to = Vector2(1.0, 0.5)
+	tex.width = 256
+	tex.height = 256
+	var r := TextureRect.new()
+	r.texture = tex
+	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	r.stretch_mode = TextureRect.STRETCH_SCALE
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(r)
+	r.set_anchor(SIDE_LEFT, cx - w * 0.5, true, false)
+	r.set_anchor(SIDE_RIGHT, cx + w * 0.5, true, false)
+	r.set_anchor(SIDE_TOP, cy - h * 0.5, true, false)
+	r.set_anchor(SIDE_BOTTOM, cy + h * 0.5, true, false)
+
+
+func _build_menu_preview(parent: Control) -> void:
+	# A slowly spinning floating island on the right of the menu.
+	var holder := SubViewportContainer.new()
+	holder.stretch = true
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(holder)
+	holder.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	holder.set_anchor(SIDE_LEFT, 0.3, true, false)
+
+	var vp := SubViewport.new()
+	vp.own_world_3d = true
+	vp.transparent_bg = true
+	vp.msaa_3d = Viewport.MSAA_4X
+	holder.add_child(vp)
+
+	var env := Environment.new()
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.75, 0.85, 1.0)
+	env.ambient_light_energy = 0.8
+	var we := WorldEnvironment.new()
+	we.environment = env
+	vp.add_child(we)
+
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = Vector3(-40, -30, 0)
+	light.light_energy = 1.3
+	light.light_color = Color(1.0, 0.95, 0.85)
+	vp.add_child(light)
+
+	var cam := Camera3D.new()
+	cam.fov = 40.0
+	cam.position = Vector3(0, 7, 26)
+	vp.add_child(cam)
+	cam.look_at(Vector3(0, -3, 0))
+	cam.current = true
+
+	menu_preview_pivot = Node3D.new()
+	vp.add_child(menu_preview_pivot)
+	var island := MeshInstance3D.new()
+	island.mesh = _make_island_mesh(7.0, 7.0, 9.0, 21)
+	island.material_override = _island_material()
+	menu_preview_pivot.add_child(island)
+
+	var rock_mat := StandardMaterial3D.new()
+	rock_mat.albedo_color = Color(0.45, 0.52, 0.64)
+	rock_mat.roughness = 0.9
+	var rocks := [
+		[Vector3(-3.5, 1.6, -3.0), Vector3(1.3, 3.2, 1.3), 12.0],
+		[Vector3(4.0, 1.1, -2.0), Vector3(1.0, 2.2, 1.0), -20.0],
+		[Vector3(0.0, 1.8, -4.2), Vector3(2.2, 3.6, 1.6), 5.0],
+	]
+	for spec in rocks:
+		var rock := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = spec[1]
+		rock.mesh = bm
+		rock.material_override = rock_mat
+		rock.position = spec[0]
+		rock.rotation_degrees.y = float(spec[2])
+		menu_preview_pivot.add_child(rock)
+
+
+func _build_menu() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 10
+	add_child(layer)
+
+	menu = Control.new()
+	menu.theme = _make_menu_theme()
+	layer.add_child(menu)
+	menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	# Sky background with soft clouds.
+	var sky := Gradient.new()
+	sky.colors = PackedColorArray([Color(0.10, 0.25, 0.70), Color(0.20, 0.48, 0.88), Color(0.38, 0.74, 0.98)])
+	sky.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	var sky_tex := GradientTexture2D.new()
+	sky_tex.gradient = sky
+	sky_tex.fill = GradientTexture2D.FILL_LINEAR
+	sky_tex.fill_from = Vector2(0.1, 0.0)
+	sky_tex.fill_to = Vector2(0.75, 1.0)
+	sky_tex.width = 256
+	sky_tex.height = 256
+	var bg := TextureRect.new()
+	bg.texture = sky_tex
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	menu.add_child(bg)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_menu_cloud(menu, 0.2, 0.85, 0.6, 0.5, 0.4)
+	_menu_cloud(menu, 0.9, 0.9, 0.5, 0.45, 0.5)
+	_menu_cloud(menu, 0.75, 0.15, 0.4, 0.3, 0.3)
+	_menu_cloud(menu, 0.05, 0.4, 0.35, 0.5, 0.25)
+	_build_menu_preview(menu)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 70)
+	margin.add_theme_constant_override("margin_top", 34)
+	margin.add_theme_constant_override("margin_right", 70)
+	margin.add_theme_constant_override("margin_bottom", 24)
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	menu.add_child(margin)
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var column := VBoxContainer.new()
+	column.custom_minimum_size = Vector2(520, 0)
+	column.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	column.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	column.add_theme_constant_override("separation", 10)
+	margin.add_child(column)
+
+	# Title: line - black tag - line
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 0)
+	title_row.custom_minimum_size = Vector2(0, 44)
+	column.add_child(title_row)
+	var line_left := _menu_line()
+	line_left.custom_minimum_size = Vector2(30, 2)
+	line_left.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	title_row.add_child(line_left)
+	var tag := PanelContainer.new()
+	tag.add_theme_stylebox_override("panel", _box_style(Color(0, 0, 0, 1), Color(0, 0, 0, 0), 0, 8, 24, 4))
+	var title := Label.new()
+	title.text = "3D SOCCER"
+	title.add_theme_font_size_override("font_size", 26)
+	tag.add_child(title)
+	title_row.add_child(tag)
+	var line_right := _menu_line()
+	line_right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line_right.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	title_row.add_child(line_right)
+
+	time_limit_option = OptionButton.new()
+	for minutes in [5, 10, 15, 20, 30, 45]:
+		time_limit_option.add_item("%d MINUTES" % minutes, minutes)
+	time_limit_option.select(1)
+	column.add_child(_menu_selector("MATCH LENGTH", time_limit_option))
+	column.add_child(_menu_line())
+
+	goal_limit_option = OptionButton.new()
+	goal_limit_option.add_item("NO GOAL LIMIT", 0)
+	goal_limit_option.add_item("FIRST TO 3", 3)
+	goal_limit_option.add_item("FIRST TO 5", 5)
+	goal_limit_option.add_item("FIRST TO 10", 10)
+	goal_limit_option.select(2)
+	column.add_child(_menu_selector("GOAL LIMIT", goal_limit_option))
+	column.add_child(_menu_line())
+
+	var fps_option := OptionButton.new()
+	fps_option.add_item("VSYNC (SCREEN)", 1)   # id 1 = follow the monitor
+	for fps in [30, 60, 75, 120, 144, 240]:
+		fps_option.add_item("%d FPS" % fps, fps)
+	fps_option.add_item("UNLIMITED", 0)
+	var saved := ConfigFile.new()
+	saved.load(SETTINGS_PATH)  # missing file on first run is fine
+	var choice := int(saved.get_value("video", "fps_limit", 1))
+	fps_option.select(maxi(fps_option.get_item_index(choice), 0))
+	_apply_fps_limit(fps_option.get_selected_id())
+	fps_option.item_selected.connect(func(index: int): _on_fps_selected(fps_option.get_item_id(index)))
+	column.add_child(_menu_selector("FPS LIMIT", fps_option))
+	column.add_child(_menu_line())
+
+	column.add_child(_menu_caption("HOST IP ADDRESS"))
+	var ip_row := HBoxContainer.new()
+	ip_row.add_theme_constant_override("separation", 10)
+	column.add_child(ip_row)
+	ip_edit = LineEdit.new()
+	ip_edit.text = "127.0.0.1"
+	ip_edit.placeholder_text = "Host IP address"
+	ip_edit.custom_minimum_size = Vector2(0, 48)
+	ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ip_row.add_child(ip_edit)
+	var join_btn := _menu_button("JOIN", 22, Vector2(150, 48))
+	join_btn.pressed.connect(_on_join_pressed)
+	ip_row.add_child(join_btn)
+
+	column.add_child(_spacer(6))
+	var host_btn := _menu_button("HOST GAME  (LAN / VPN)", 30, Vector2(0, 62))
+	host_btn.pressed.connect(_on_host_pressed.bind(false))
+	column.add_child(host_btn)
+	var upnp_btn := _menu_button("HOST + OPEN ROUTER PORT (UPNP)", 18, Vector2(0, 44))
+	upnp_btn.pressed.connect(_on_host_pressed.bind(true))
+	column.add_child(upnp_btn)
+
+	status = Label.new()
+	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	status.add_theme_font_size_override("font_size", 15)
+	status.add_theme_color_override("font_color", Color(1.0, 0.92, 0.6))
+	status.add_theme_color_override("font_outline_color", Color(0.04, 0.1, 0.4, 0.8))
+	status.add_theme_constant_override("outline_size", 4)
+	column.add_child(status)

@@ -1,0 +1,78 @@
+extends Node
+# All sounds are generated in code, so no audio files are needed. M = mute.
+
+const RATE := 22050
+var streams := {}
+var steps := {}
+var rng := RandomNumberGenerator.new()
+
+
+func _ready() -> void:
+	rng.seed = 7
+	streams["kick"] = _make(0.22, func(t): return sin(TAU * (65.0 * t + 4.0 * (1.0 - exp(-t * 30.0)))) * exp(-t * 18.0) + rng.randf_range(-0.5, 0.5) * exp(-t * 90.0))
+	streams["bounce"] = _make(0.16, func(t): return sin(TAU * 140.0 * t) * exp(-t * 32.0) * 0.8)
+	streams["step"] = _make(0.12, func(t): return sin(TAU * 85.0 * t) * minf(t * 300.0, 1.0) * exp(-t * 55.0) * 0.3)
+	streams["slide"] = _make(0.3, func(t): return sin(TAU * (110.0 * t - 100.0 * t * t)) * minf(t * 80.0, 1.0) * exp(-t * 12.0) * 0.4)
+	streams["whistle"] = _make(0.8, func(t): return sin(TAU * 2350.0 * t + 2.5 * sin(TAU * 28.0 * t)) * 0.3 * minf(t * 40.0, 1.0) * minf((0.8 - t) * 12.0, 1.0))
+	streams["goal"] = _make(2.6, func(t): return rng.randf_range(-1.0, 1.0) * 0.35 * minf(t * 6.0, 1.0) * exp(-t * 1.2) + (sin(TAU * 523.0 * t) + sin(TAU * 659.0 * t) + sin(TAU * 784.0 * t)) * 0.12 * exp(-t * 2.0))
+
+func _make(length: float, f: Callable) -> AudioStreamWAV:
+	var n := int(length * RATE)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	for i in n:
+		data.encode_s16(i * 2, int(clampf(f.call(float(i) / RATE), -1.0, 1.0) * 32767.0))
+	var s := AudioStreamWAV.new()
+	s.format = AudioStreamWAV.FORMAT_16_BITS
+	s.mix_rate = RATE
+	s.data = data
+	return s
+
+
+func play(sound: String) -> void:
+	var p := AudioStreamPlayer.new()
+	p.stream = streams[sound]
+	p.volume_db = -8.0
+	p.finished.connect(p.queue_free)
+	add_child(p)
+	p.play()
+
+
+func play_at(sound: String, pos: Vector3, strength: float) -> void:
+	var p := AudioStreamPlayer3D.new()
+	p.stream = streams[sound]
+	p.unit_size = 12.0
+	p.volume_db = linear_to_db(strength)
+	p.pitch_scale = rng.randf_range(0.9, 1.1)
+	p.finished.connect(p.queue_free)
+	add_child(p)
+	p.global_position = pos
+	p.play()
+
+
+func _process(_delta: float) -> void:
+	var players := get_node_or_null("../Players")
+	if players == null:
+		return
+	var alive := {}
+	for player in players.get_children():
+		var pos: Vector3 = player.global_position
+		var s: Array = steps.get(player.name, [pos, 0.0])
+		var moved: float = Vector2(pos.x - s[0].x, pos.z - s[0].z).length()
+		if moved < 2.0 and pos.y < 0.3:
+			s[1] += moved
+		if s[1] > 2.6:
+			s[1] = 0.0
+			play_at("step", pos, 0.18)
+		s[0] = pos
+		alive[player.name] = s
+	steps = alive
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
+		AudioServer.set_bus_mute(0, not AudioServer.is_bus_mute(0))
+
+
+func _exit_tree() -> void:
+	AudioServer.set_bus_mute(0, false)

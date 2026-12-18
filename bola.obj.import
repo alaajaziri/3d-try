@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://cj3vhof77w7ss"
+path="res://.godot/imported/bola.obj-aff5a272a48f666cd5d204e9f81bc8ad.mesh"
+
+[deps]
+
+files=["res://.godot/imported/bola.obj-aff5a272a48f666cd5d204e9f81bc8ad.mesh"]
+
+source_file="res://bola.obj"
+dest_files=["res://.godot/imported/bola.obj-aff5a272a48f666cd5d204e9f81bc8ad.mesh", "res://.godot/imported/bola.obj-aff5a272a48f666cd5d204e9f81bc8ad.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

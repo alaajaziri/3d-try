@@ -1,0 +1,112 @@
+func _build_grass_blades() -> void:
+	# Thousands of small swaying tufts on top of the flat turf shader.
+	# They skip the white lines so the markings stay clean.
+	var blade_height := 0.2
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 424242
+
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	for b in range(4):
+		var yaw := TAU * float(b) / 4.0 + rng.randf_range(-0.5, 0.5)
+		var side := Vector3(cos(yaw), 0.0, sin(yaw))
+		var lean := Vector3(-side.z, 0.0, side.x) * rng.randf_range(0.01, 0.06)
+		var off := Vector3(rng.randf_range(-0.07, 0.07), 0.0, rng.randf_range(-0.07, 0.07))
+		var h := blade_height * rng.randf_range(0.75, 1.0)
+		verts.append(off - side * 0.03)
+		verts.append(off + side * 0.03)
+		verts.append(off + lean + Vector3(0.0, h, 0.0))
+		uvs.append(Vector2(0.0, 0.0))
+		uvs.append(Vector2(1.0, 0.0))
+		uvs.append(Vector2(0.5, 1.0))
+		for i in range(3):
+			norms.append(Vector3.UP)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	var tuft := ArrayMesh.new()
+	tuft.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+
+	var half_w := PITCH_W / 2.0 - 0.25
+	var half_l := PITCH_L / 2.0 - 0.25
+	var transforms: Array[Transform3D] = []
+	var attempts := 0
+	while transforms.size() < GRASS_TUFTS and attempts < GRASS_TUFTS * 2:
+		attempts += 1
+		var p := Vector2(rng.randf_range(-half_w, half_w), rng.randf_range(-half_l, half_l))
+		if _near_marking(p):
+			continue
+		var blade_basis := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(1.0, rng.randf_range(0.7, 1.25), 1.0))
+		transforms.append(Transform3D(blade_basis, Vector3(p.x, 0.0, p.y)))
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = tuft
+	mm.instance_count = transforms.size()
+	for i in range(transforms.size()):
+		mm.set_instance_transform(i, transforms[i])
+	mm.custom_aabb = AABB(Vector3(-PITCH_W / 2.0, -0.1, -PITCH_L / 2.0), Vector3(PITCH_W, 0.8, PITCH_L))
+
+	var material := ShaderMaterial.new()
+	material.shader = load("res://grass_blades.gdshader") as Shader
+	var blades := MultiMeshInstance3D.new()
+	blades.name = "GrassBlades"
+	blades.multimesh = mm
+	blades.material_override = material
+	blades.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_add_world_node(blades)
+
+
+func _near_marking(p: Vector2) -> bool:
+	# True when a point on the pitch is on (or right next to) a white line.
+	var hw := PITCH_W / 2.0
+	var hl := PITCH_L / 2.0
+	var m := 0.2
+	if absf(absf(p.x) - hw) < m or absf(absf(p.y) - hl) < m:
+		return true
+	if absf(p.y) < m:
+		return true
+	var d := p.length()
+	if d < 0.45 or absf(d - 9.15) < m:
+		return true
+	var corner := Vector2(absf(p.x) - hw, absf(p.y) - hl).length()
+	if absf(corner - 1.0) < m:
+		return true
+	var dz := hl - absf(p.y)
+	if dz < 16.5 + m and absf(p.x) < 20.15 + m:
+		if absf(absf(p.x) - 20.15) < m or absf(dz - 16.5) < m:
+			return true
+	if dz < 5.5 + m and absf(p.x) < 9.16 + m:
+		if absf(absf(p.x) - 9.16) < m or absf(dz - 5.5) < m:
+			return true
+	var spot := Vector2(0.0, signf(p.y) * (hl - 11.0))
+	var ds := p.distance_to(spot)
+	if ds < 0.45:
+		return true
+	if absf(ds - 9.15) < m and dz > 16.5 - m:
+		return true
+	return false
+
+
+func _update_clouds(delta: float) -> void:
+	# Clouds drift with the wind. They wrap around and shrink at the edge
+	# of the sky, so they never pop in or out.
+	if cloud_items.is_empty():
+		return
+	cloud_time += delta
+	var drift := CLOUD_WIND * cloud_time
+	var span := CLOUD_WRAP * 2.0
+	for cloud in cloud_items:
+		if not is_instance_valid(cloud):
+			continue
+		var base: Vector3 = cloud.get_meta("base_pos")
+		var x := fposmod(base.x + drift.x + CLOUD_WRAP, span) - CLOUD_WRAP
+		var z := fposmod(base.z + drift.z + CLOUD_WRAP, span) - CLOUD_WRAP
+		cloud.position = Vector3(x, base.y, z)
+		var edge := minf(CLOUD_WRAP - absf(x), CLOUD_WRAP - absf(z))
+		cloud.scale = Vector3.ONE * maxf(clampf(edge / 30.0, 0.0, 1.0), 0.001)
+
+

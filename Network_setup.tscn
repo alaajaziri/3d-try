@@ -1,0 +1,57 @@
+[gd_scene load_steps=2 format=3 uid="uid://ccss7a6ivq53s"]
+
+[ext_resource type="Script" path="res://Network_setup.gd" id="1"]
+
+[node name="Network_setup" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+pivot_offset = Vector2(-417, 785)
+script = ExtResource("1")
+
+[node name="Multiplayer_configure" type="Control" parent="."]
+anchors_preset = 0
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="Create_server" type="Button" parent="Multiplayer_configure"]
+layout_mode = 0
+offset_top = 29.0
+offset_right = 266.0
+offset_bottom = 49.0
+text = "host"
+
+[node name="Join_server" type="Button" parent="Multiplayer_configure"]
+layout_mode = 0
+offset_top = 64.0
+offset_right = 266.0
+offset_bottom = 84.0
+text = "join"
+
+[node name="Sever_ip_address" type="LineEdit" parent="Multiplayer_configure"]
+layout_mode = 0
+offset_top = 99.0
+offset_right = 266.0
+offset_bottom = 123.0
+text = "enter adddress to join here"
+
+[node name="Label" type="Label" parent="Multiplayer_configure"]
+layout_mode = 0
+offset_right = 266.0
+offset_bottom = 14.0
+text = "main menu"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="CanvasLayer" type="CanvasLayer" parent="."]
+
+[node name="Dvice_ip_address" type="Label" parent="CanvasLayer"]
+offset_right = 40.0
+offset_bottom = 14.0
+
+[connection signal="pressed" from="Multiplayer_configure/Create_server" to="." method="_on_Create_server_pressed"]
+[connection signal="pressed" from="Multiplayer_configure/Join_server" to="." method="_on_Join_server_pressed"]
+[connection signal="text_changed" from="Multiplayer_configure/Sever_ip_address" to="." method="_on_Sever_ip_address_text_changed"]

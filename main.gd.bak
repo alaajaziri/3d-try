@@ -1,0 +1,764 @@
+extends Node3D
+# Main scene: menu (Host / Join) + builds the pitch, the ball and spawns the players.
+
+const PLAYER_SCENE := preload("res://soccer_player.tscn")
+const BALL_SCENE := preload("res://soccer_ball.tscn")
+const BARRIER_SCENE := preload("res://metal_barrier__game_ready__4k.glb")
+
+const PITCH_W := 60.0   # size on X
+const PITCH_L := 100.0  # size on Z
+
+const CONTROLS_TEXT := "WASD move | Shift sprint | Space jump\nLeft click: pass | Right click: lob | Middle click: pop up\nR: reset ball | Esc: free mouse | F11: fullscreen"
+
+var menu: Control
+var ip_edit: LineEdit
+var status: Label
+var hud: Label
+var goal_banner: Label
+var replay_button: Button
+var time_limit_option: OptionButton
+var goal_limit_option: OptionButton
+var hud_info := ""
+var blue_score := 0
+var orange_score := 0
+var match_minutes := 10
+var goal_limit := 5
+var time_remaining := 0.0
+var clock_sync_elapsed := 0.0
+var match_active := false
+var match_over := false
+var goal_locked := false
+var match_generation := 0
+var announcement_tween: Tween
+var players: Node3D
+var local_player: Node3D
+var cloud_layer: Node3D
+var world_nodes: Array[Node] = []
+var world_built := false
+var busy := false
+
+
+func _ready() -> void:
+	_build_menu()
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected_to_server)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
+
+
+func _process(_delta: float) -> void:
+	if is_instance_valid(local_player) and is_instance_valid(cloud_layer):
+		cloud_layer.global_position = Vector3(local_player.global_position.x, 0.0, local_player.global_position.z)
+	if multiplayer.is_server() and match_active:
+		time_remaining = maxf(0.0, time_remaining - _delta)
+		clock_sync_elapsed += _delta
+		if clock_sync_elapsed >= 1.0:
+			clock_sync_elapsed = 0.0
+			_sync_clock.rpc(time_remaining)
+		if time_remaining <= 0.0:
+			_finish_by_score()
+	if hud != null and players != null:
+		var goal_text := "No goal limit" if goal_limit == 0 else "First to %d" % goal_limit
+		var round_state := "MATCH OVER" if match_over else goal_text
+		hud.text = "%s\nBLUE  %d  -  %d  ORANGE\nTime: %s   |   %s\nPlayers: %d\n\n%s" % [hud_info, blue_score, orange_score, _format_clock(time_remaining), round_state, players.get_child_count(), CONTROLS_TEXT]
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F11:
+		var is_fullscreen := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+		if is_fullscreen:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		else:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+
+# ---------------------------------------------------------------- menu
+
+func _build_menu() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 10
+	add_child(layer)
+
+	menu = Control.new()
+	layer.add_child(menu)
+	menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var bg := ColorRect.new()
+	bg.color = Color(0.08, 0.1, 0.16)
+	menu.add_child(bg)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var center := CenterContainer.new()
+	menu.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var box := VBoxContainer.new()
+	box.custom_minimum_size = Vector2(460, 0)
+	box.add_theme_constant_override("separation", 12)
+	center.add_child(box)
+
+	var title := Label.new()
+	title.text = "3D Soccer"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 36)
+	box.add_child(title)
+
+	var time_label := Label.new()
+	time_label.text = "Match length"
+	box.add_child(time_label)
+	time_limit_option = OptionButton.new()
+	for minutes in [5, 10, 15, 20, 30, 45]:
+		time_limit_option.add_item("%d minutes" % minutes, minutes)
+	time_limit_option.select(1)
+	box.add_child(time_limit_option)
+
+	var goals_label := Label.new()
+	goals_label.text = "Goal limit"
+	box.add_child(goals_label)
+	goal_limit_option = OptionButton.new()
+	goal_limit_option.add_item("No goal limit", 0)
+	goal_limit_option.add_item("First to 3", 3)
+	goal_limit_option.add_item("First to 5", 5)
+	goal_limit_option.add_item("First to 10", 10)
+	goal_limit_option.select(2)
+	box.add_child(goal_limit_option)
+
+	ip_edit = LineEdit.new()
+	ip_edit.text = "127.0.0.1"
+	ip_edit.placeholder_text = "Host IP address"
+	box.add_child(ip_edit)
+
+	var join_btn := Button.new()
+	join_btn.text = "Join game"
+	join_btn.pressed.connect(_on_join_pressed)
+	box.add_child(join_btn)
+
+	var host_btn := Button.new()
+	host_btn.text = "Host game (LAN / VPN)"
+	host_btn.pressed.connect(_on_host_pressed.bind(false))
+	box.add_child(host_btn)
+
+	var upnp_btn := Button.new()
+	upnp_btn.text = "Host game + open router port (UPnP)"
+	upnp_btn.pressed.connect(_on_host_pressed.bind(true))
+	box.add_child(upnp_btn)
+
+	status = Label.new()
+	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(status)
+
+
+func _on_join_pressed() -> void:
+	if world_built or busy:
+		return
+	var ip := ip_edit.text.strip_edges()
+	if ip.is_empty():
+		status.text = "Type the host's IP address first."
+		return
+	var err: int = Network.join_server(ip)
+	if err != OK:
+		status.text = "Could not start the connection (error %d)." % err
+		return
+	status.text = "Connecting to %s ..." % ip
+	hud_info = "Connected to %s:%d" % [ip, Network.DEFAULT_PORT]
+	# The world is built right away (under the menu) so the spawner exists
+	# before the host sends us the players.
+	_start_world()
+
+
+func _on_host_pressed(use_upnp: bool) -> void:
+	if world_built or busy:
+		return
+	busy = true
+	match_minutes = time_limit_option.get_selected_id()
+	goal_limit = goal_limit_option.get_selected_id()
+	var public_ip := ""
+	if use_upnp:
+		status.text = "Asking the router to open port %d ..." % Network.DEFAULT_PORT
+		await get_tree().process_frame
+		await get_tree().process_frame
+		public_ip = Network.open_port_upnp()
+	var err: int = Network.create_server()
+	if err != OK:
+		busy = false
+		status.text = "Could not start the server (error %d). Is the port used by another game window?" % err
+		return
+	var lines := PackedStringArray()
+	lines.append("HOSTING - port %d (UDP)" % Network.DEFAULT_PORT)
+	var ips := Network.get_local_ips()
+	if not ips.is_empty():
+		lines.append("LAN / VPN IPs: " + ", ".join(ips))
+	if use_upnp:
+		if public_ip != "":
+			lines.append("Public IP: " + public_ip)
+		else:
+			lines.append("UPnP failed: forward UDP port %d on your router, or use a VPN." % Network.DEFAULT_PORT)
+	hud_info = "\n".join(lines)
+	_start_world()
+	menu.hide()
+	_add_player(1)
+	_begin_match()
+	busy = false
+
+
+# ---------------------------------------------------------------- network events
+
+func _on_peer_connected(id: int) -> void:
+	if multiplayer.is_server():
+		_add_player(id)
+		_send_match_state(id)
+
+
+func _send_match_state(peer_id: int) -> void:
+	_set_match_state.rpc_id(peer_id, match_minutes, goal_limit, time_remaining, blue_score, orange_score, match_active, match_over)
+
+
+func _begin_match() -> void:
+	match_generation += 1
+	blue_score = 0
+	orange_score = 0
+	time_remaining = float(match_minutes * 60)
+	clock_sync_elapsed = 0.0
+	goal_locked = false
+	match_active = true
+	match_over = false
+	if replay_button != null:
+		replay_button.hide()
+	_set_match_state.rpc(match_minutes, goal_limit, time_remaining, blue_score, orange_score, match_active, match_over)
+	var ball := get_node_or_null("Ball")
+	if ball != null:
+		ball.call_deferred("reset_ball")
+	_play_announcement("KICK OFF!")
+
+
+@rpc("authority", "call_local", "reliable")
+func _set_match_state(minutes: int, goals: int, remaining: float, blue: int, orange: int, active: bool, over: bool) -> void:
+	match_minutes = minutes
+	goal_limit = goals
+	time_remaining = remaining
+	blue_score = blue
+	orange_score = orange
+	match_active = active
+	match_over = over
+	if replay_button != null:
+		replay_button.visible = match_over
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func _sync_clock(remaining: float) -> void:
+	time_remaining = remaining
+
+
+func _format_clock(seconds_left: float) -> String:
+	var total_seconds := maxi(0, int(ceil(seconds_left)))
+	return "%02d:%02d" % [int(total_seconds / 60), total_seconds % 60]
+
+
+func _finish_by_score() -> void:
+	if blue_score > orange_score:
+		_finish_match("TIME UP! BLUE WINS")
+	elif orange_score > blue_score:
+		_finish_match("TIME UP! ORANGE WINS")
+	else:
+		_finish_match("TIME UP! DRAW")
+
+
+func _finish_match(message: String) -> void:
+	if match_over:
+		return
+	match_active = false
+	match_over = true
+	_end_match.rpc(message)
+
+
+@rpc("authority", "call_local", "reliable")
+func _end_match(message: String) -> void:
+	match_active = false
+	match_over = true
+	if replay_button != null:
+		replay_button.show()
+	_play_announcement(message)
+
+
+func _on_replay_pressed() -> void:
+	if multiplayer.is_server():
+		_begin_match()
+	else:
+		_request_replay.rpc_id(1)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _request_replay() -> void:
+	if multiplayer.is_server() and match_over:
+		_begin_match()
+
+
+func _on_peer_disconnected(id: int) -> void:
+	if multiplayer.is_server() and players != null:
+		var p := players.get_node_or_null(str(id))
+		if p != null:
+			p.queue_free()
+
+
+func _on_connected_to_server() -> void:
+	menu.hide()
+
+
+func _on_connection_failed() -> void:
+	_return_to_menu.call_deferred("Connection failed. Check the IP, that the host is running, and the firewall / port forwarding (UDP %d)." % Network.DEFAULT_PORT)
+
+
+func _on_server_disconnected() -> void:
+	_return_to_menu.call_deferred("Disconnected from the host.")
+
+
+func _return_to_menu(message: String) -> void:
+	_stop_world()
+	Network.leave()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	menu.show()
+	status.text = message
+
+
+# ---------------------------------------------------------------- world
+
+func _start_world() -> void:
+	world_built = true
+	blue_score = 0
+	orange_score = 0
+	time_remaining = float(match_minutes * 60)
+	match_active = false
+	match_over = false
+	goal_locked = false
+	_build_environment()
+	_build_pitch()
+	_build_barriers()
+	_build_cloud_layer()
+
+	players = Node3D.new()
+	players.name = "Players"
+	_add_world_node(players)
+
+	var spawner := MultiplayerSpawner.new()
+	spawner.name = "Spawner"
+	spawner.spawn_path = NodePath("../Players")
+	spawner.add_spawnable_scene("res://soccer_player.tscn")
+	_add_world_node(spawner)
+
+	var ball := BALL_SCENE.instantiate()
+	ball.name = "Ball"
+	_add_world_node(ball)
+
+	hud = Label.new()
+	hud.position = Vector2(16, 12)
+	hud.add_theme_color_override("font_color", Color.WHITE)
+	hud.add_theme_color_override("font_outline_color", Color.BLACK)
+	hud.add_theme_constant_override("outline_size", 6)
+	var hud_layer := CanvasLayer.new()
+	hud_layer.layer = 5
+	hud_layer.add_child(hud)
+	goal_banner = Label.new()
+	goal_banner.set_anchors_preset(Control.PRESET_CENTER)
+	goal_banner.position = Vector2(-340, -90)
+	goal_banner.size = Vector2(680, 150)
+	goal_banner.pivot_offset = Vector2(340, 75)
+	goal_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	goal_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	goal_banner.add_theme_font_size_override("font_size", 54)
+	goal_banner.add_theme_color_override("font_color", Color(1.0, 0.88, 0.25))
+	goal_banner.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.08))
+	goal_banner.add_theme_constant_override("outline_size", 10)
+	goal_banner.hide()
+	hud_layer.add_child(goal_banner)
+	replay_button = Button.new()
+	replay_button.text = "Play again"
+	replay_button.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	replay_button.position = Vector2(-100, -100)
+	replay_button.size = Vector2(200, 52)
+	replay_button.pressed.connect(_on_replay_pressed)
+	replay_button.hide()
+	hud_layer.add_child(replay_button)
+	_add_world_node(hud_layer)
+
+
+func _stop_world() -> void:
+	for n in world_nodes:
+		if is_instance_valid(n):
+			n.queue_free()
+	world_nodes.clear()
+	players = null
+	local_player = null
+	cloud_layer = null
+	hud = null
+	goal_banner = null
+	replay_button = null
+	world_built = false
+	busy = false
+	match_active = false
+
+
+func _add_world_node(n: Node) -> void:
+	add_child(n)
+	world_nodes.append(n)
+
+
+func _add_player(id: int) -> void:
+	if players == null or players.has_node(str(id)):
+		return
+	var p := PLAYER_SCENE.instantiate()
+	p.name = str(id)  # the node name is the peer id (the player script reads it)
+	players.add_child(p, true)
+	if p.is_multiplayer_authority():
+		local_player = p
+
+
+func _build_environment() -> void:
+	var env := Environment.new()
+	var sky_material := ShaderMaterial.new()
+	sky_material.shader = load("res://cloud_sky.gdshader") as Shader
+	var sky := Sky.new()
+	sky.sky_material = sky_material
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.7
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	var we := WorldEnvironment.new()
+	we.environment = env
+	_add_world_node(we)
+
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-55, 30, 0)
+	sun.shadow_enabled = true
+	sun.light_energy = 0.8
+	_add_world_node(sun)
+
+
+func _build_cloud_layer() -> void:
+	cloud_layer = Node3D.new()
+	cloud_layer.name = "PuffyClouds"
+	_add_world_node(cloud_layer)
+
+	var cloud_material := StandardMaterial3D.new()
+	cloud_material.albedo_color = Color(0.91, 0.96, 1.0)
+	cloud_material.roughness = 0.94
+	var cloud_sphere := SphereMesh.new()
+	cloud_sphere.radius = 1.0
+	cloud_sphere.height = 2.0
+	cloud_sphere.radial_segments = 24
+	cloud_sphere.rings = 16
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 730241
+	for i in range(16):
+		var angle := TAU * float(i) / 16.0 + rng.randf_range(-0.09, 0.09)
+		var distance := rng.randf_range(68.0, 142.0)
+		var width := 26.0 * distance / 90.0
+		var height := 10.0 * distance / 90.0
+		var depth := 16.0 * distance / 90.0
+		var formation := MultiMesh.new()
+		formation.transform_format = MultiMesh.TRANSFORM_3D
+		formation.mesh = cloud_sphere
+		formation.instance_count = 8
+		var puff_positions := [
+			Vector3(0, 0, 0),
+			Vector3(-width * 0.30, -height * 0.08, 0),
+			Vector3(width * 0.30, -height * 0.06, 0),
+			Vector3(-width * 0.15, height * 0.25, 0),
+			Vector3(width * 0.12, height * 0.31, 0),
+			Vector3(-width * 0.48, -height * 0.20, depth * 0.06),
+			Vector3(width * 0.48, -height * 0.18, -depth * 0.04),
+			Vector3(0, height * 0.16, -depth * 0.12),
+		]
+		var puff_scales := [
+			Vector3(width * 0.34, height * 0.52, depth * 0.43),
+			Vector3(width * 0.30, height * 0.45, depth * 0.40),
+			Vector3(width * 0.31, height * 0.47, depth * 0.41),
+			Vector3(width * 0.25, height * 0.49, depth * 0.38),
+			Vector3(width * 0.26, height * 0.52, depth * 0.40),
+			Vector3(width * 0.24, height * 0.39, depth * 0.35),
+			Vector3(width * 0.25, height * 0.40, depth * 0.36),
+			Vector3(width * 0.28, height * 0.45, depth * 0.40),
+		]
+		for puff_index in range(8):
+			var puff_position: Vector3 = puff_positions[puff_index]
+			var puff_scale: Vector3 = puff_scales[puff_index]
+			formation.set_instance_transform(puff_index, Transform3D(Basis.from_scale(puff_scale), puff_position))
+		formation.custom_aabb = AABB(Vector3(-width, -height * 1.5, -depth), Vector3(width * 2.0, height * 3.0, depth * 2.0))
+
+		var cloud := MultiMeshInstance3D.new()
+		cloud.multimesh = formation
+		cloud.material_override = cloud_material
+		cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		cloud.position = Vector3(cos(angle) * distance, rng.randf_range(26.0, 57.0), sin(angle) * distance)
+		cloud.rotation.y = rng.randf_range(0.0, TAU)
+		cloud_layer.add_child(cloud)
+
+
+func _build_pitch() -> void:
+	var grass := Color(0.12, 0.4, 0.1)
+	var white := Color(0.95, 0.95, 0.95)
+	var hw := PITCH_W / 2.0
+	var hl := PITCH_L / 2.0
+	var wall_h := 20.0
+
+	# A simple collision floor with a separate shaded grass surface.
+	_add_box(Vector3(0, -0.5, 0), Vector3(PITCH_W, 1.0, PITCH_L), grass, false, true)
+	var grass_surface := MeshInstance3D.new()
+	grass_surface.name = "GrassSurface"
+	var grass_plane := PlaneMesh.new()
+	grass_plane.size = Vector2(PITCH_W, PITCH_L)
+	grass_surface.mesh = grass_plane
+	grass_surface.position.y = 0.008
+	var grass_material := ShaderMaterial.new()
+	grass_material.shader = load("res://grass.gdshader") as Shader
+	grass_surface.material_override = grass_material
+	_add_world_node(grass_surface)
+	_add_pitch_markings(hw, hl)
+
+	# invisible walls around the pitch
+	# Leave a goal opening, then close it with a deep, tall net pocket so the ball
+	# cannot roll out of the playable field after a shot.
+	for end_z in [-hl - 0.5, hl + 0.5]:
+		_add_box(Vector3(-hw / 2.0 - 2.0, wall_h / 2.0, end_z), Vector3(hw - 3.0, wall_h, 1.5), white, false, true)
+		_add_box(Vector3(hw / 2.0 + 2.0, wall_h / 2.0, end_z), Vector3(hw - 3.0, wall_h, 1.5), white, false, true)
+	_add_box(Vector3(-hw - 0.5, wall_h / 2.0, 0), Vector3(1.5, wall_h, PITCH_L + 2.0), white, false, true)
+	_add_box(Vector3(hw + 0.5, wall_h / 2.0, 0), Vector3(1.5, wall_h, PITCH_L + 2.0), white, false, true)
+
+	_add_goal(-hl + 0.5)
+	_add_goal(hl - 0.5)
+	_add_goal_sensor(-1, -hl - 2.7)
+	_add_goal_sensor(1, hl + 2.7)
+
+
+func _add_pitch_markings(hw: float, hl: float) -> void:
+	var line_material := StandardMaterial3D.new()
+	line_material.albedo_color = Color(0.96, 0.98, 0.91)
+	line_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	line_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var y := 0.025
+	var thickness := 0.16
+
+	# Touchlines, goal lines, halfway line, and the halfway circle.
+	_add_pitch_line(Vector3(0, y, 0), Vector3(thickness, 0.02, PITCH_L), line_material)
+	_add_pitch_line(Vector3(-hw, y, 0), Vector3(thickness, 0.02, PITCH_L), line_material)
+	_add_pitch_line(Vector3(hw, y, 0), Vector3(thickness, 0.02, PITCH_L), line_material)
+	_add_pitch_line(Vector3(0, y, -hl), Vector3(PITCH_W, 0.02, thickness), line_material)
+	_add_pitch_line(Vector3(0, y, hl), Vector3(PITCH_W, 0.02, thickness), line_material)
+	_add_pitch_arc(Vector3(0, y, 0), 9.15, 0.0, TAU, thickness, 96, line_material)
+	_add_pitch_dot(Vector3(0, y, 0), line_material)
+
+	# Penalty boxes, six-yard boxes, penalty spots, and the D arcs.
+	for end_sign in [-1.0, 1.0]:
+		var goal_z: float = end_sign * hl
+		var box_inner_z: float = goal_z - end_sign * 16.5
+		var box_center_z: float = (goal_z + box_inner_z) * 0.5
+		var box_depth := absf(goal_z - box_inner_z)
+		_add_pitch_line(Vector3(0, y, box_inner_z), Vector3(40.3, 0.02, thickness), line_material)
+		for side in [-1.0, 1.0]:
+			_add_pitch_line(Vector3(side * 20.15, y, box_center_z), Vector3(thickness, 0.02, box_depth), line_material)
+
+		var goal_area_inner_z: float = goal_z - end_sign * 5.5
+		var goal_area_center_z: float = (goal_z + goal_area_inner_z) * 0.5
+		var goal_area_depth := absf(goal_z - goal_area_inner_z)
+		_add_pitch_line(Vector3(0, y, goal_area_inner_z), Vector3(18.32, 0.02, thickness), line_material)
+		for side in [-1.0, 1.0]:
+			_add_pitch_line(Vector3(side * 9.16, y, goal_area_center_z), Vector3(thickness, 0.02, goal_area_depth), line_material)
+
+		var spot_z: float = goal_z - end_sign * 11.0
+		_add_pitch_dot(Vector3(0, y, spot_z), line_material)
+		if end_sign > 0.0:
+			_add_pitch_arc(Vector3(0, y, spot_z), 9.15, deg_to_rad(217.0), deg_to_rad(323.0), thickness, 36, line_material)
+		else:
+			_add_pitch_arc(Vector3(0, y, spot_z), 9.15, deg_to_rad(37.0), deg_to_rad(143.0), thickness, 36, line_material)
+
+	# Quarter-circle corner marks, entirely inside the touchlines.
+	_add_pitch_arc(Vector3(-hw, y, -hl), 1.0, 0.0, PI / 2.0, thickness, 12, line_material)
+	_add_pitch_arc(Vector3(hw, y, -hl), 1.0, PI / 2.0, PI, thickness, 12, line_material)
+	_add_pitch_arc(Vector3(hw, y, hl), 1.0, PI, PI * 1.5, thickness, 12, line_material)
+	_add_pitch_arc(Vector3(-hw, y, hl), 1.0, PI * 1.5, TAU, thickness, 12, line_material)
+
+
+func _add_pitch_line(center: Vector3, size: Vector3, material: Material) -> void:
+	var mesh_instance := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mesh_instance.mesh = box
+	mesh_instance.position = center
+	mesh_instance.material_override = material
+	_add_world_node(mesh_instance)
+
+
+func _add_pitch_dot(center: Vector3, material: Material) -> void:
+	var dot := MeshInstance3D.new()
+	var cylinder := CylinderMesh.new()
+	cylinder.top_radius = 0.22
+	cylinder.bottom_radius = 0.22
+	cylinder.height = 0.018
+	dot.mesh = cylinder
+	dot.position = center
+	dot.material_override = material
+	_add_world_node(dot)
+
+
+func _add_pitch_arc(center: Vector3, radius: float, start_angle: float, end_angle: float, line_width: float, segments: int, material: Material) -> void:
+	var vertices := PackedVector3Array()
+	var indices := PackedInt32Array()
+	var inner_radius := radius - line_width * 0.5
+	var outer_radius := radius + line_width * 0.5
+	for i in range(segments + 1):
+		var angle := lerpf(start_angle, end_angle, float(i) / float(segments))
+		var direction := Vector2(cos(angle), sin(angle))
+		vertices.append(center + Vector3(direction.x * inner_radius, 0.0, direction.y * inner_radius))
+		vertices.append(center + Vector3(direction.x * outer_radius, 0.0, direction.y * outer_radius))
+	for i in range(segments):
+		var a := i * 2
+		var b := a + 1
+		var c := a + 2
+		var d := a + 3
+		indices.append_array(PackedInt32Array([a, c, b, b, c, d]))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var arc_mesh := ArrayMesh.new()
+	arc_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var arc := MeshInstance3D.new()
+	arc.mesh = arc_mesh
+	arc.material_override = material
+	_add_world_node(arc)
+
+
+func _add_goal(z: float) -> void:
+	var white := Color(1, 1, 1)
+	var half_gap := 4.0
+	_add_box(Vector3(-half_gap, 1.25, z), Vector3(0.3, 2.5, 0.3), white, true, true)
+	_add_box(Vector3(half_gap, 1.25, z), Vector3(0.3, 2.5, 0.3), white, true, true)
+	_add_box(Vector3(0, 2.5, z), Vector3(half_gap * 2.0 + 0.3, 0.3, 0.3), white, true, true)
+	# Back and side net boundaries keep a scored ball from escaping the pitch.
+	var back_z := z + (-4.0 if z < 0.0 else 4.0)
+	_add_box(Vector3(0, 6.0, back_z), Vector3(8.0, 12.0, 0.5), white, false, true)
+	_add_box(Vector3(-4.0, 6.0, (z + back_z) / 2.0), Vector3(0.5, 12.0, 4.0), white, false, true)
+	_add_box(Vector3(4.0, 6.0, (z + back_z) / 2.0), Vector3(0.5, 12.0, 4.0), white, false, true)
+
+
+func _build_barriers() -> void:
+	# The playable version uses the simple generated pitch. The metal rails are
+	# visual edging; invisible box colliders in _build_pitch keep the ball in play.
+	var barrier_scene := BARRIER_SCENE
+	if barrier_scene == null:
+		return
+	var segment_length := 3.0
+	var side_count := int(PITCH_L / segment_length)
+	for i in range(side_count):
+		var z := -((side_count - 1) * segment_length) / 2.0 + i * segment_length
+		_add_barrier(Vector3(-PITCH_W / 2.0 - 0.35, 0.0, z), PI / 2.0)
+		_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, z), PI / 2.0)
+	var end_count := int((PITCH_W - 8.0) / segment_length / 2.0)
+	for i in range(end_count):
+		var x := -PITCH_W / 2.0 + segment_length / 2.0 + i * segment_length
+		_add_barrier(Vector3(x, 0.0, -PITCH_L / 2.0 - 0.35), 0.0)
+		_add_barrier(Vector3(-x, 0.0, -PITCH_L / 2.0 - 0.35), 0.0)
+		_add_barrier(Vector3(x, 0.0, PITCH_L / 2.0 + 0.35), 0.0)
+		_add_barrier(Vector3(-x, 0.0, PITCH_L / 2.0 + 0.35), 0.0)
+
+
+func _add_barrier(pos: Vector3, yaw: float) -> void:
+	var barrier := BARRIER_SCENE.instantiate()
+	barrier.position = pos
+	barrier.rotation.y = yaw
+	_add_world_node(barrier)
+
+
+func _disable_scene_collisions(node: Node) -> void:
+	if node is CollisionObject3D:
+		node.collision_layer = 0
+		node.collision_mask = 0
+	for child in node.get_children():
+		_disable_scene_collisions(child)
+
+
+func _add_goal_sensor(end_sign: int, z: float) -> void:
+	var sensor := Area3D.new()
+	sensor.name = "GoalSensorHome" if end_sign < 0 else "GoalSensorAway"
+	sensor.position = Vector3(0, 1.5, z)
+	sensor.collision_layer = 0
+	sensor.collision_mask = 4
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(7.5, 3.0, 2.0)
+	shape.shape = box
+	sensor.add_child(shape)
+	sensor.body_entered.connect(_on_goal_body_entered.bind(end_sign))
+	_add_world_node(sensor)
+
+
+func _on_goal_body_entered(body: Node3D, end_sign: int) -> void:
+	if not multiplayer.is_server() or not match_active or goal_locked or body.name != "Ball":
+		return
+	goal_locked = true
+	var scored_match := match_generation
+	var announcement := "GOAL! BLUE SCORES"
+	if end_sign < 0:
+		orange_score += 1
+		announcement = "GOAL! ORANGE SCORES"
+	else:
+		blue_score += 1
+	_set_score.rpc(blue_score, orange_score, announcement)
+	if goal_limit > 0 and (blue_score >= goal_limit or orange_score >= goal_limit):
+		if blue_score > orange_score:
+			_finish_match("BLUE WINS!")
+		else:
+			_finish_match("ORANGE WINS!")
+	await get_tree().create_timer(1.0).timeout
+	if is_instance_valid(body) and world_built and match_active and scored_match == match_generation:
+		body.call("reset_ball")
+	goal_locked = false
+
+
+@rpc("authority", "call_local", "reliable")
+func _set_score(blue: int, orange: int, announcement: String) -> void:
+	blue_score = blue
+	orange_score = orange
+	_play_announcement(announcement)
+
+
+func _play_announcement(message: String) -> void:
+	if goal_banner == null:
+		return
+	if announcement_tween != null and announcement_tween.is_running():
+		announcement_tween.kill()
+	goal_banner.text = message
+	goal_banner.show()
+	goal_banner.modulate.a = 0.0
+	goal_banner.scale = Vector2(0.72, 0.72)
+	announcement_tween = create_tween()
+	announcement_tween.tween_property(goal_banner, "modulate:a", 1.0, 0.2)
+	announcement_tween.parallel().tween_property(goal_banner, "scale", Vector2.ONE, 0.25)
+	announcement_tween.tween_interval(1.8)
+	if not match_over:
+		announcement_tween.tween_property(goal_banner, "modulate:a", 0.0, 0.35)
+		announcement_tween.tween_callback(goal_banner.hide)
+
+
+func _add_box(pos: Vector3, size: Vector3, color: Color, show_mesh: bool, solid: bool) -> void:
+	var body := StaticBody3D.new()
+	body.position = pos
+	if solid:
+		var shape := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = size
+		shape.shape = box
+		body.add_child(shape)
+	if show_mesh:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = size
+		mi.mesh = bm
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = color
+		mi.material_override = mat
+		body.add_child(mi)
+	_add_world_node(body)

@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://bal4wyyo64ajd"
+path="res://.godot/imported/uploads_files_4022877_soccer_ball.obj-a13c0b04363c1037857d33be2a37f908.mesh"
+
+[deps]
+
+files=["res://.godot/imported/uploads_files_4022877_soccer_ball.obj-a13c0b04363c1037857d33be2a37f908.mesh"]
+
+source_file="res://uploads_files_4022877_soccer_ball.obj"
+dest_files=["res://.godot/imported/uploads_files_4022877_soccer_ball.obj-a13c0b04363c1037857d33be2a37f908.mesh", "res://.godot/imported/uploads_files_4022877_soccer_ball.obj-a13c0b04363c1037857d33be2a37f908.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

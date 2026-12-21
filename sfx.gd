@@ -14,6 +14,12 @@ func _ready() -> void:
 	streams["step"] = _make(0.12, func(t): return sin(TAU * 85.0 * t) * minf(t * 300.0, 1.0) * exp(-t * 55.0) * 0.3)
 	streams["slide"] = _make(0.3, func(t): return sin(TAU * (110.0 * t - 100.0 * t * t)) * minf(t * 80.0, 1.0) * exp(-t * 12.0) * 0.4)
 	streams["whistle"] = _make(0.8, func(t): return sin(TAU * 2350.0 * t + 2.5 * sin(TAU * 28.0 * t)) * 0.3 * minf(t * 40.0, 1.0) * minf((0.8 - t) * 12.0, 1.0))
+	# hard shot: deep thump + sharp crack
+	streams["shot"] = _make(0.4, func(t): return sin(TAU * (48.0 * t + 6.0 * (1.0 - exp(-t * 25.0)))) * exp(-t * 11.0) + sin(TAU * 190.0 * t) * exp(-t * 40.0) * 0.5 + rng.randf_range(-1.0, 1.0) * exp(-t * 70.0) * 0.7)
+	# ball hits a goal post: short, bright metal "ping"
+	streams["post"] = _make(0.9, func(t): return (sin(TAU * 820.0 * t) + 0.7 * sin(TAU * 1330.0 * t) + 0.5 * sin(TAU * 2260.0 * t) + 0.3 * sin(TAU * 3180.0 * t)) * exp(-t * 7.0) * 0.26 + rng.randf_range(-1.0, 1.0) * exp(-t * 120.0) * 0.4)
+	# ball hits the crossbar: lower, longer "tang"
+	streams["bar"] = _make(1.1, func(t): return (sin(TAU * 560.0 * t) + 0.8 * sin(TAU * 905.0 * t) + 0.5 * sin(TAU * 1710.0 * t) + 0.35 * sin(TAU * 2480.0 * t)) * exp(-t * 5.5) * 0.26 + rng.randf_range(-1.0, 1.0) * exp(-t * 110.0) * 0.45)
 	streams["goal"] = _make(2.6, func(t): return rng.randf_range(-1.0, 1.0) * 0.35 * minf(t * 6.0, 1.0) * exp(-t * 1.2) + (sin(TAU * 523.0 * t) + sin(TAU * 659.0 * t) + sin(TAU * 784.0 * t)) * 0.12 * exp(-t * 2.0))
 
 func _make(length: float, f: Callable) -> AudioStreamWAV:

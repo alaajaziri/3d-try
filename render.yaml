@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: sky-arena-game-server
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeploy: true

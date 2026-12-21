@@ -83,8 +83,10 @@ func slide(player: Node3D) -> void:
 
 
 func hit(sound: String, pos: Vector3, strength: float) -> void:
-	if sound == "kick" and strength > 0.75:
+	if (sound == "kick" or sound == "shot") and strength > 0.75:
 		_add_shake(strength * 0.85, pos)
+	elif sound == "post" or sound == "bar":
+		_add_shake(strength * 0.55, pos)
 	elif sound == "bounce" and strength > 0.55:
 		_add_shake(strength * 0.7, pos)
 

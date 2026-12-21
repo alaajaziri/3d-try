@@ -14,14 +14,17 @@ var portal_open := false
 var entered := false
 
 var label: Label
+var label_pill: Control
 var area: Area3D
 var closed_door: StaticBody3D
 var light: OmniLight3D
 var frame_mat: StandardMaterial3D
 var room_shell: Node3D
+var headless_server := false
 
 
 func _ready() -> void:
+	headless_server = DisplayServer.get_name() == "headless"
 	position = ORIGIN
 	rotation.y = ROOM_ROTATION_Y
 	_build_room()
@@ -32,12 +35,16 @@ func _ready() -> void:
 
 func _open_portal() -> void:
 	portal_open = true
-	label.text = "WALK THROUGH TO THE FIELD"
+	if label != null:
+		label.text = "WALK THROUGH TO THE FIELD"
 	area.monitoring = true
 	closed_door.queue_free()
-	var t := create_tween().set_parallel(true)
-	t.tween_property(light, "light_energy", 5.0, 1.5)
-	t.tween_property(frame_mat, "emission_energy_multiplier", 3.0, 1.5)
+	if light != null or frame_mat != null:
+		var t := create_tween().set_parallel(true)
+		if light != null:
+			t.tween_property(light, "light_energy", 5.0, 1.5)
+		if frame_mat != null:
+			t.tween_property(frame_mat, "emission_energy_multiplier", 3.0, 1.5)
 	portal_opened.emit()
 
 
@@ -50,7 +57,8 @@ func _enter(body: Node3D) -> void:
 	if entered or body == null:
 		return
 	entered = true
-	label.hide()
+	if label_pill != null:
+		label_pill.hide()
 	area.set_deferred("monitoring", false)
 	portal_crossed.emit()
 	room_shell.hide()
@@ -82,16 +90,19 @@ func _solid(size: Vector3, pos: Vector3, color: Color) -> void:
 	box.size = size
 	shape.shape = box
 	body.add_child(shape)
-	var mesh := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = size
-	mesh.mesh = bm
-	mesh.material_override = _mat(color)
-	mesh.layers = 2
-	body.add_child(mesh)
+	if not headless_server:
+		var mesh := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = size
+		mesh.mesh = bm
+		mesh.material_override = _mat(color)
+		mesh.layers = 2
+		body.add_child(mesh)
 
 
 func _prop(size: Vector3, pos: Vector3, color: Color, emission: float = 0.0) -> void:
+	if headless_server:
+		return
 	var mesh := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = size
@@ -134,7 +145,8 @@ func _build_portal() -> void:
 	add_child(closed_door)
 
 	# glowing white frame
-	frame_mat = _mat(Color(0.85, 0.93, 1.0), 0.8)
+	if not headless_server:
+		frame_mat = _mat(Color(0.85, 0.93, 1.0), 0.8)
 	var t := 0.07
 	var half := SCREEN_SIZE / 2.0
 	var bars := [
@@ -143,23 +155,25 @@ func _build_portal() -> void:
 		[Vector3(t, SCREEN_SIZE.y, 0.06), Vector3(-half.x - t / 2.0, 0, 0)],
 		[Vector3(t, SCREEN_SIZE.y, 0.06), Vector3(half.x + t / 2.0, 0, 0)],
 	]
-	for b in bars:
-		var bar := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = b[0]
-		bar.mesh = bm
-		bar.material_override = frame_mat
-		bar.position = SCREEN_POS + b[1] + Vector3(0, 0, 0.02)
-		bar.layers = 4
-		add_child(bar)
+	if not headless_server:
+		for b in bars:
+			var bar := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = b[0]
+			bar.mesh = bm
+			bar.material_override = frame_mat
+			bar.position = SCREEN_POS + b[1] + Vector3(0, 0, 0.02)
+			bar.layers = 4
+			add_child(bar)
 
 	# blue-white light spilling onto the desk and the floor
-	light = OmniLight3D.new()
-	light.light_color = Color(0.65, 0.82, 1.0)
-	light.light_energy = 0.4
-	light.omni_range = 7.0
-	light.position = Vector3(0, 1.4, -2.8)
-	add_child(light)
+	if not headless_server:
+		light = OmniLight3D.new()
+		light.light_color = Color(0.65, 0.82, 1.0)
+		light.light_energy = 0.4
+		light.omni_range = 7.0
+		light.position = Vector3(0, 1.4, -2.8)
+		add_child(light)
 
 	# Detect the player after they pass through the side barrier.
 	area = Area3D.new()
@@ -176,17 +190,35 @@ func _build_portal() -> void:
 
 
 func _build_ui() -> void:
+	if headless_server:
+		return
 	var layer := CanvasLayer.new()
 	layer.layer = 9
 	add_child(layer)
+	# The prompt sits on a dark pill so it stays readable over the bright room.
+	label_pill = PanelContainer.new()
+	label_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pill_style := StyleBoxFlat.new()
+	pill_style.bg_color = Color(1, 1, 1, 0.72)
+	pill_style.border_color = Color(1, 1, 1, 1.0)
+	pill_style.set_border_width_all(2)
+	pill_style.set_corner_radius_all(18)
+	pill_style.content_margin_left = 34
+	pill_style.content_margin_right = 34
+	pill_style.content_margin_top = 12
+	pill_style.content_margin_bottom = 12
+	pill_style.shadow_size = 14
+	pill_style.shadow_color = Color(0.45, 0.35, 0.7, 0.3)
+	label_pill.add_theme_stylebox_override("panel", pill_style)
+	layer.add_child(label_pill)
+	label_pill.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	label_pill.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	label_pill.offset_top = 56
 	label = Label.new()
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.add_theme_font_size_override("font_size", 44)
-	label.add_theme_color_override("font_color", Color(0.93, 0.97, 1.0))
-	label.add_theme_color_override("font_outline_color", Color(0.02, 0.05, 0.15))
-	label.add_theme_constant_override("outline_size", 10)
-	layer.add_child(label)
-	label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	label.offset_top = 60
-	label.offset_bottom = 130
+	label.add_theme_font_size_override("font_size", 34)
+	label.add_theme_color_override("font_color", Color(0.15, 0.18, 0.36))
+	label.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.0))
+	label.add_theme_constant_override("outline_size", 0)
+	label_pill.add_child(label)
 	label.text = "WALK THROUGH TO THE FIELD"

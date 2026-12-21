@@ -3,13 +3,20 @@ extends CharacterBody3D
 # Position and rotation are synced by the "Sync" MultiplayerSynchronizer (see soccer_player.tscn).
 
 const KICK_RANGE := 3.5
+const BOT_BRAIN := preload("res://bot_brain.gd")
+const GLASS := preload("res://glass_ui.gd")
+const BOT_SPEED := 7.6          # AI players are a little slower than a human
+const BOT_SPRINT_SPEED := 12.2
+const SETTINGS_PATH := "user://player_settings.cfg"
+const DEFAULT_SENSITIVITY := 0.2
+const DEFAULT_VOLUME := 1.0
 
-@export var speed := 9.0
-@export var sprint_speed := 15.0
+@export var speed := 8.1
+@export var sprint_speed := 13.5
 @export var accel := 10.0
 @export var gravity := 30.0
 @export var jump_velocity := 10.0
-@export var sensitivity := 0.2
+@export var sensitivity := DEFAULT_SENSITIVITY
 
 const MAX_STAMINA := 100.0
 const SPRINT_COST := 22.0     # per second
@@ -24,12 +31,15 @@ var steer_button := ""        # kick button still held: "lmb", "rmb" or none
 var steer_left := 0.0
 var steer_mouse := Vector2.ZERO
 
-const CHARGE_TIME := 0.9      # seconds of holding F for full power
+const CHARGE_TIME := 0.75     # seconds of holding F for full power
 const COYOTE_TIME := 0.12     # can still jump just after leaving the ground
 const JUMP_BUFFER := 0.12     # jump pressed just before landing still counts
 var charging := false
 var charge := 0.0
 var charge_bar: ProgressBar
+var charge_tab: Control
+var charge_fill: StyleBoxFlat
+var punch := 0.0              # camera kick after a shot, fades out by itself
 var kick_window := 0.0        # time left to steer your last shot
 var coyote_left := 0.0
 var jump_buffer_left := 0.0
@@ -45,14 +55,29 @@ var slide_left := 0.0
 var slide_cooldown := 0.0
 var slide_dir := Vector3.ZERO
 var slide_hit := false
+var is_bot := false             # AI player, named bot_<team>_<number>, driven by the host
+var bot_brain: Node
 var stamina_bar: ProgressBar
+var stamina_tab: Control
 var stamina_fill: StyleBoxFlat
+var pass_request_panel: PanelContainer
+var pass_request_tween: Tween
+var _pass_request_cooldown_until := -1
+var _settings_open := false
+var _settings_overlay: Control
+var _sensitivity_value: Label
+var _volume_value: Label
+var _master_bus := 0
 
 
 func _enter_tree() -> void:
 	# Only the peer whose id is the node name controls this player.
 	# The synchronizer is a child, so it must share the player's authority too.
-	set_multiplayer_authority(str(name).to_int(), true)
+	is_bot = str(name).begins_with("bot_")
+	if is_bot:
+		set_multiplayer_authority(1, true)   # the host drives every bot
+	else:
+		set_multiplayer_authority(str(name).to_int(), true)
 
 
 func _ready() -> void:
@@ -63,10 +88,17 @@ func _ready() -> void:
 	else:
 		_place_at_kickoff()
 	apply_team()
-	if is_multiplayer_authority():
+	if is_bot:
+		if multiplayer.is_server():
+			bot_brain = BOT_BRAIN.new()
+			bot_brain.me = self
+			add_child(bot_brain)
+	elif is_multiplayer_authority():
 		camera.current = true
+		_load_local_settings()
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		_build_stamina_bar()
+		_build_settings_menu()
 
 
 func _start_steer(button: String) -> void:
@@ -99,8 +131,17 @@ func _teams() -> Dictionary:
 	return lobby.teams if lobby != null else {}
 
 
+# bots carry their team in their name: bot_blue_2
+func team_name() -> String:
+	if is_bot:
+		return str(name).get_slice("_", 1)
+	return _teams().get(str(name).to_int(), "")
+
+
 func apply_team() -> void:
-	match _teams().get(str(name).to_int(), ""):
+	if body_mat == null:
+		return
+	match team_name():
 		"blue":
 			body_mat.albedo_color = Color(0.15, 0.42, 1.0)
 		"orange":
@@ -110,14 +151,16 @@ func apply_team() -> void:
 func _place_at_kickoff() -> void:
 	var id := str(name).to_int()
 	var teams := _teams()
-	var team: String = teams.get(id, "blue")
+	var team: String = team_name() if is_bot else teams.get(id, "blue")
 	var mates := []
 	for other in teams:
 		if teams[other] == team:
 			mates.append(other)
 	mates.sort()
 	var xs := [0.0, -6.0, 6.0, -12.0, 12.0, -17.0]
-	var x: float = xs[clampi(mates.find(id), 0, 5)]
+	# humans take the first spots of their team, bots the spots after them
+	var slot: int = mates.size() + int(str(name).get_slice("_", 2)) - 1 if is_bot else mates.find(id)
+	var x: float = xs[clampi(slot, 0, 5)]
 	var blue := team != "orange"
 	# blue defends -Z and faces +Z, orange is the mirror
 	position = Vector3(x, 0.2, -12.0 if blue else 12.0)
@@ -145,6 +188,9 @@ func _in_prematch() -> bool:
 
 # Ready room: everybody spawns facing the portal (-Z), in rows of 6.
 func _place_in_room() -> void:
+	if is_bot:
+		_place_at_kickoff()   # bots wait on the pitch, not in the ready room
+		return
 	var ids := _teams().keys()
 	ids.sort()
 	var idx := maxi(ids.find(str(name).to_int()), 0)
@@ -165,56 +211,314 @@ func _build_stamina_bar() -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 6
 	add_child(layer)
-	stamina_bar = ProgressBar.new()
-	stamina_bar.show_percentage = false
+
+	# Stamina: frosted trapezoid tab, bottom centre
+	stamina_tab = GLASS.StaminaTab.new("STAMINA", true, 480.0, 58.0, "bolt")
+	layer.add_child(stamina_tab)
+	stamina_tab.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	stamina_tab.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	stamina_tab.offset_left = -240
+	stamina_tab.offset_right = 240
+	stamina_tab.offset_top = -82
+	stamina_tab.offset_bottom = -24
+	stamina_bar = stamina_tab.bar
+	stamina_fill = stamina_tab.fill
 	stamina_bar.max_value = MAX_STAMINA
 	stamina_bar.value = stamina
-	stamina_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var back := StyleBoxFlat.new()
-	back.bg_color = Color(0, 0, 0, 0.55)
-	back.set_corner_radius_all(7)
-	stamina_fill = StyleBoxFlat.new()
-	stamina_fill.set_corner_radius_all(7)
-	stamina_bar.add_theme_stylebox_override("background", back)
-	stamina_bar.add_theme_stylebox_override("fill", stamina_fill)
-	layer.add_child(stamina_bar)
-	stamina_bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	stamina_bar.offset_left = -150
-	stamina_bar.offset_right = 150
-	stamina_bar.offset_top = -42
-	stamina_bar.offset_bottom = -26
 
 	# shot power bar, only visible while left click is held
-	charge_bar = ProgressBar.new()
-	charge_bar.show_percentage = false
+	charge_tab = GLASS.StaminaTab.new("POWER", false, 330.0, 40.0, "bolt")
+	charge_tab.visible = false
+	layer.add_child(charge_tab)
+	charge_tab.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	charge_tab.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	charge_tab.offset_left = -165
+	charge_tab.offset_right = 165
+	charge_tab.offset_top = -132
+	charge_tab.offset_bottom = -92
+	charge_bar = charge_tab.bar
+	charge_fill = charge_tab.fill
 	charge_bar.max_value = 1.0
 	charge_bar.step = 0.01
-	charge_bar.visible = false
-	charge_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var charge_fill := StyleBoxFlat.new()
-	charge_fill.bg_color = Color(1.0, 0.8, 0.1)
-	charge_fill.set_corner_radius_all(7)
-	charge_bar.add_theme_stylebox_override("background", back)
-	charge_bar.add_theme_stylebox_override("fill", charge_fill)
-	layer.add_child(charge_bar)
-	charge_bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	charge_bar.offset_left = -100
-	charge_bar.offset_right = 100
-	charge_bar.offset_top = -66
-	charge_bar.offset_bottom = -52
+
+	pass_request_panel = PanelContainer.new()
+	pass_request_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pass_request_panel.add_theme_stylebox_override("panel", _pass_request_style())
+	layer.add_child(pass_request_panel)
+	var request_row := HBoxContainer.new()
+	request_row.add_theme_constant_override("separation", 12)
+	pass_request_panel.add_child(request_row)
+	var keycap := PanelContainer.new()
+	keycap.add_theme_stylebox_override("panel", _pass_request_key_style())
+	request_row.add_child(keycap)
+	keycap.add_child(GLASS.Pastel.label("R", 20, Color(0.06, 0.3, 0.27), 800, 0, HORIZONTAL_ALIGNMENT_CENTER))
+	var request_copy := VBoxContainer.new()
+	request_copy.add_theme_constant_override("separation", 0)
+	request_row.add_child(request_copy)
+	request_copy.add_child(GLASS.Pastel.label("PASS REQUESTED", 16, GLASS.Pastel.NAVY, 700, 1))
+	request_copy.add_child(GLASS.Pastel.label("TEAMMATES, I'M OPEN", 12, GLASS.Pastel.MUTED, 600, 1))
+	pass_request_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	pass_request_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	pass_request_panel.offset_left = -140
+	pass_request_panel.offset_right = 140
+	pass_request_panel.offset_top = -176
+	pass_request_panel.offset_bottom = -118
+	pass_request_panel.pivot_offset = Vector2(140, 29)  # grow from the middle
+	pass_request_panel.hide()
+
+
+func _ui_theme() -> Theme:
+	# Shares the main menu / lobby theme so every screen looks the same.
+	var main := get_node_or_null("../..")
+	if main != null and main.has_method("_get_ui_theme"):
+		return main._get_ui_theme()
+	return null
+
+
+func _load_local_settings() -> void:
+	_master_bus = AudioServer.get_bus_index("Master")
+	if _master_bus < 0:
+		push_error("The Master audio bus is missing; volume settings cannot be applied.")
+		return
+	var config := ConfigFile.new()
+	var error := config.load(SETTINGS_PATH)
+	if error != OK and error != ERR_FILE_NOT_FOUND:
+		push_error("Could not load player settings: %s" % error_string(error))
+	sensitivity = clampf(float(config.get_value("controls", "sensitivity", DEFAULT_SENSITIVITY)), 0.05, 1.0)
+	var volume := clampf(float(config.get_value("audio", "volume", DEFAULT_VOLUME)), 0.0, 1.0)
+	_set_master_volume(volume)
+
+
+func _save_local_settings() -> void:
+	var config := ConfigFile.new()
+	config.set_value("controls", "sensitivity", sensitivity)
+	config.set_value("audio", "volume", db_to_linear(AudioServer.get_bus_volume_db(_master_bus)))
+	var error := config.save(SETTINGS_PATH)
+	if error != OK:
+		push_error("Could not save player settings: %s" % error_string(error))
+
+
+func _set_master_volume(volume: float) -> void:
+	if _master_bus < 0:
+		return
+	AudioServer.set_bus_mute(_master_bus, false)
+	AudioServer.set_bus_volume_db(_master_bus, linear_to_db(maxf(volume, 0.0001)))
+
+
+func _build_settings_menu() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 20
+	add_child(layer)
+
+	var overlay := Control.new()
+	overlay.theme = _ui_theme()   # same buttons / sliders / fonts as the main menu
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(overlay)
+
+	var shade := ColorRect.new()
+	shade.color = Color(0.32, 0.27, 0.52, 0.38)
+	shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(shade)
+
+	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_PASS
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+
+	var panel := GLASS.GlassPanel.new(32.0, 30, Color(1, 1, 1, 0.55), Color(0.93, 0.9, 1.0, 0.45), 0.3)
+	panel.custom_minimum_size = Vector2(500, 340)
+	center.add_child(panel)
+
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 14)
+	panel.body.add_child(content)
+
+	var title := Label.new()
+	title.text = "QUICK SETTINGS"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 25)
+	title.add_theme_color_override("font_color", Color(0.15, 0.18, 0.36))
+	content.add_child(title)
+
+	var subtitle := Label.new()
+	subtitle.text = "Local settings only - the match keeps running"
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	subtitle.add_theme_font_size_override("font_size", 13)
+	subtitle.add_theme_color_override("font_color", Color(0.42, 0.45, 0.62))
+	content.add_child(subtitle)
+
+	var sensitivity_row := HBoxContainer.new()
+	content.add_child(sensitivity_row)
+	var sensitivity_label := Label.new()
+	sensitivity_label.text = "Mouse sensitivity"
+	sensitivity_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sensitivity_row.add_child(sensitivity_label)
+	_sensitivity_value = Label.new()
+	_sensitivity_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	sensitivity_row.add_child(_sensitivity_value)
+
+	var sensitivity_slider := HSlider.new()
+	sensitivity_slider.min_value = 0.05
+	sensitivity_slider.max_value = 1.0
+	sensitivity_slider.step = 0.01
+	sensitivity_slider.value = sensitivity
+	sensitivity_slider.custom_minimum_size.x = 400
+	sensitivity_slider.value_changed.connect(_on_sensitivity_changed)
+	content.add_child(sensitivity_slider)
+	_update_sensitivity_label(sensitivity)
+
+	var volume_row := HBoxContainer.new()
+	content.add_child(volume_row)
+	var volume_label := Label.new()
+	volume_label.text = "Master volume"
+	volume_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	volume_row.add_child(volume_label)
+	_volume_value = Label.new()
+	_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	volume_row.add_child(_volume_value)
+
+	var volume_slider := HSlider.new()
+	volume_slider.min_value = 0.0
+	volume_slider.max_value = 100.0
+	volume_slider.step = 1.0
+	volume_slider.value = db_to_linear(AudioServer.get_bus_volume_db(_master_bus)) * 100.0
+	volume_slider.custom_minimum_size.x = 400
+	volume_slider.value_changed.connect(_on_volume_changed)
+	content.add_child(volume_slider)
+	_update_volume_label(volume_slider.value)
+
+	var resume := Button.new()
+	resume.text = "RESUME  [ESC]"
+	resume.theme_type_variation = "PrimaryButton"
+	resume.custom_minimum_size.y = 48
+	resume.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	resume.pressed.connect(_close_settings_menu)
+	content.add_child(resume)
+
+	var quit := Button.new()
+	quit.text = "QUIT GAME"
+	quit.custom_minimum_size.y = 40
+	quit.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	quit.pressed.connect(func(): get_tree().quit())
+	content.add_child(quit)
+
+	_settings_overlay = overlay
+	_settings_overlay.hide()
+
+
+func _update_sensitivity_label(value: float) -> void:
+	if _sensitivity_value != null:
+		_sensitivity_value.text = "%.2f deg/px" % value
+
+
+func _on_sensitivity_changed(value: float) -> void:
+	sensitivity = value
+	_update_sensitivity_label(value)
+	_save_local_settings()
+
+
+func _update_volume_label(value: float) -> void:
+	if _volume_value != null:
+		_volume_value.text = "%d%%" % roundi(value)
+
+
+func _on_volume_changed(value: float) -> void:
+	_set_master_volume(value / 100.0)
+	_update_volume_label(value)
+	_save_local_settings()
+
+
+func _open_settings_menu() -> void:
+	_settings_open = true
+	_settings_overlay.show()
+	_stop_steer()
+	_cancel_charge()
+	velocity = Vector3.ZERO
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _close_settings_menu() -> void:
+	_settings_open = false
+	_settings_overlay.hide()
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _pass_request_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(1, 1, 1, 0.78)
+	style.border_color = Color(0.52, 0.93, 0.8, 1.0)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(18)
+	style.set_content_margin_all(10)
+	return style
+
+
+func _pass_request_key_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.6, 0.95, 0.82)
+	style.set_corner_radius_all(9)
+	style.set_content_margin_all(6)
+	return style
+
+
+func _show_pass_request() -> void:
+	var now := Time.get_ticks_msec()
+	if now < _pass_request_cooldown_until:
+		return
+	var session := get_tree().current_scene
+	if session == null or not bool(session.get("match_active")):
+		return
+	_pass_request_cooldown_until = now + 1000
+	var main := get_node_or_null("../..")
+	if main == null:
+		return
+	if multiplayer.is_server():
+		main.request_bot_pass()
+	else:
+		main.request_bot_pass.rpc_id(1)
+	if pass_request_tween != null and pass_request_tween.is_running():
+		pass_request_tween.kill()
+	pass_request_panel.show()
+	pass_request_panel.modulate.a = 1.0
+	pass_request_panel.scale = Vector2(0.92, 0.92)
+	pass_request_tween = create_tween()
+	pass_request_tween.tween_property(pass_request_panel, "scale", Vector2.ONE, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	pass_request_tween.tween_interval(1.25)
+	pass_request_tween.tween_property(pass_request_panel, "modulate:a", 0.0, 0.25)
+	pass_request_tween.tween_callback(pass_request_panel.hide)
 
 
 func _cancel_charge() -> void:
 	charging = false
 	charge = 0.0
 	if charge_bar != null:
-		charge_bar.visible = false
+		charge_tab.visible = false
 
 
 func _release_charge() -> void:
 	var p := charge
 	_cancel_charge()
-	_kick(lerpf(0.05, 0.3, p), lerpf(18.0, 28.0, p))
+	# a tap is a soft pass, a full charge is a rocket (slightly lifted so it can dip under the bar)
+	if _kick(lerpf(0.04, 0.2, p), lerpf(17.0, 31.0, p)):
+		punch = maxf(punch, 0.2 + p * 0.8)
+
+
+# right click: a proper chip. Same steep angle every time, the further up you look, the further it flies.
+func _lob() -> void:
+	var aim := clampf((head.rotation.x + deg_to_rad(10.0)) / deg_to_rad(40.0), 0.0, 1.0)
+	if _kick(0.78, lerpf(12.0, 19.5, aim)):
+		punch = maxf(punch, 0.3)
+
+
+# middle click: pop the ball straight up, it only moves with you (the server decides the details)
+func _lift() -> void:
+	if not _match_is_active():
+		return
+	var ball = get_node_or_null("../../Ball")
+	if ball == null or ball.global_position.distance_to(global_position) > KICK_RANGE:
+		return
+	ball.request_lift.rpc_id(1)
 
 
 # starts steering if your own recent shot is still in the air
@@ -282,30 +586,30 @@ func _build_body(id: int) -> void:
 
 	# What other players see (hidden for the local player, the camera is inside it).
 	visual = Node3D.new()
-	visual.visible = not is_multiplayer_authority()
+	visual.visible = is_bot or not is_multiplayer_authority()
 	add_child(visual)
 
-	var body := MeshInstance3D.new()
-	var capsule_mesh := CapsuleMesh.new()
-	capsule_mesh.radius = 0.4
-	capsule_mesh.height = 1.8
-	body.mesh = capsule_mesh
-	body.position.y = 0.9
-	body_mat = StandardMaterial3D.new()
-	body_mat.albedo_color = Color.from_hsv(float(absi(id) % 360) / 360.0, 0.75, 0.95)
-	body.material_override = body_mat
-	visual.add_child(body)
+	if DisplayServer.get_name() != "headless":
+		var body := MeshInstance3D.new()
+		var capsule_mesh := CapsuleMesh.new()
+		capsule_mesh.radius = 0.4
+		capsule_mesh.height = 1.8
+		body.mesh = capsule_mesh
+		body.position.y = 0.9
+		body_mat = StandardMaterial3D.new()
+		body_mat.albedo_color = Color.from_hsv(float(absi(id) % 360) / 360.0, 0.75, 0.95)
+		body.material_override = body_mat
+		visual.add_child(body)
 
-	# small "nose" so you can see which way a player faces
-	var nose := MeshInstance3D.new()
-	var nose_mesh := BoxMesh.new()
-	nose_mesh.size = Vector3(0.3, 0.2, 0.5)
-	nose.mesh = nose_mesh
-	nose.position = Vector3(0, 1.5, -0.45)
-	var nose_mat := StandardMaterial3D.new()
-	nose_mat.albedo_color = Color(0.1, 0.1, 0.1)
-	nose.material_override = nose_mat
-	visual.add_child(nose)
+		var nose := MeshInstance3D.new()
+		var nose_mesh := BoxMesh.new()
+		nose_mesh.size = Vector3(0.3, 0.2, 0.5)
+		nose.mesh = nose_mesh
+		nose.position = Vector3(0, 1.5, -0.45)
+		var nose_mat := StandardMaterial3D.new()
+		nose_mat.albedo_color = Color(0.1, 0.1, 0.1)
+		nose.material_override = nose_mat
+		visual.add_child(nose)
 
 	head = Node3D.new()
 	head.name = "Head"
@@ -319,6 +623,13 @@ func _build_body(id: int) -> void:
 func _physics_process(delta: float) -> void:
 	if not is_multiplayer_authority():
 		return
+	if is_bot:
+		_bot_physics(delta)
+		return
+	if _settings_open:
+		velocity = Vector3.ZERO
+		move_and_slide()
+		return
 	if not _match_is_active():
 		_stop_steer()
 		_cancel_charge()
@@ -329,6 +640,8 @@ func _physics_process(delta: float) -> void:
 	if charging:
 		charge = minf(charge + delta / CHARGE_TIME, 1.0)
 		charge_bar.value = charge
+		# green -> yellow -> red as the shot gets stronger
+		charge_fill.bg_color = Color(0.35, 0.82, 0.8).lerp(Color(1.0, 0.8, 0.38), minf(charge * 2.0, 1.0)).lerp(Color(0.95, 0.42, 0.4), clampf(charge * 2.0 - 1.0, 0.0, 1.0))
 
 	var input_dir := Vector2(Input.get_axis("q", "d"), Input.get_axis("z", "s")).limit_length(1.0)
 	var direction := global_transform.basis * Vector3(input_dir.x, 0.0, input_dir.y)
@@ -382,14 +695,39 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 
 	head.position.y = lerpf(head.position.y, 0.75 if slide_left > 0.0 else 1.6, 1.0 - exp(-12.0 * delta))
-	camera.fov = lerpf(camera.fov, 87.0 if sprinting else 80.0, 1.0 - exp(-6.0 * delta))
+	# the view pulls in while you charge a shot, then punches out when you let go
+	var fov_target := 87.0 if sprinting else 80.0
+	if charging:
+		fov_target -= 5.0 * charge
+	fov_target += punch * 6.0
+	camera.fov = lerpf(camera.fov, fov_target, 1.0 - exp(-(16.0 if punch > 0.05 else 6.0) * delta))
+	punch = move_toward(punch, 0.0, delta * 3.5)
 	if stamina_bar != null:
 		stamina_bar.value = stamina
-		stamina_fill.bg_color = Color(0.9, 0.25, 0.2) if exhausted else Color(0.18, 0.78, 0.42)
+		var stamina_ratio := stamina / MAX_STAMINA
+		if exhausted:
+			stamina_fill.bg_color = Color(0.95, 0.45, 0.42)
+		elif stamina_ratio < 0.3:
+			stamina_fill.bg_color = Color(1.0, 0.78, 0.38)   # getting low
+		else:
+			stamina_fill.bg_color = Color(0.35, 0.82, 0.8)
+		# fade the bar out while it is full so it does not clutter the screen
+		var stamina_full := stamina_ratio >= 0.995 and not exhausted
+		stamina_tab.modulate.a = lerpf(stamina_tab.modulate.a, 0.55 if stamina_full else 1.0, 1.0 - exp(-6.0 * delta))
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not is_multiplayer_authority():
+	if not is_multiplayer_authority() or is_bot:
+		return
+
+	if event.is_action_pressed("ui_cancel") and not (event is InputEventKey and event.echo):
+		if _settings_open:
+			_close_settings_menu()
+		else:
+			_open_settings_menu()
+		get_viewport().set_input_as_handled()
+		return
+	if _settings_open:
 		return
 
 	if event is InputEventMouseMotion:
@@ -401,12 +739,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			rotate_y(-deg_to_rad(event.relative.x * sensitivity))
 			var pitch := head.rotation.x - deg_to_rad(event.relative.y * sensitivity)
 			head.rotation.x = clampf(pitch, deg_to_rad(-80.0), deg_to_rad(85.0))
-		return
-
-	if event.is_action_pressed("ui_cancel"):
-		_stop_steer()
-		_cancel_charge()
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		return
 
 	# first click after Esc just gives the mouse back to the game
@@ -427,20 +759,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			charging = true
 			charge = 0.0
 			charge_bar.value = 0.0
-			charge_bar.visible = true
+			charge_tab.visible = true
 	elif charging and event.is_action_released("lmb"):
 		_release_charge()
 	elif event.is_action_pressed("rmb"):
 		if not _try_steer("rmb"):
-			_kick(0.45, 16.0)     # lob
+			_lob()
 	elif steer_button != "" and event.is_action_released(steer_button):
 		_stop_steer()
 	elif event.is_action_pressed("scroll_up"):
-		_kick(2.0, 9.0)       # pop the ball up (middle click)
+		_lift()               # pop the ball straight up (middle click)
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_R:
-		var ball = get_node_or_null("../../Ball")
-		if ball != null:
-			ball.request_reset.rpc_id(1)
+		_show_pass_request()
 
 
 func _kick(up_amount: float, power: float) -> bool:
@@ -470,3 +800,39 @@ func _match_is_active() -> bool:
 	# Movement is also allowed while waiting in the ready room.
 	var session := get_tree().current_scene
 	return session != null and (bool(session.get("match_active")) or bool(session.get("prematch")))
+
+
+# ---------------------------------------------------------------- AI players
+
+func _bot_physics(delta: float) -> void:
+	# Runs on the host only. bot_brain.gd decides where to go, this moves the body.
+	var session := get_tree().current_scene
+	var playing: bool = session != null and bool(session.get("match_active")) and not bool(session.get("goal_locked"))
+	var dir := Vector3.ZERO
+	var sprinting := false
+	if bot_brain != null:
+		if playing:
+			bot_brain.update(delta)
+			dir = bot_brain.move_dir
+			sprinting = bot_brain.want_sprint and not exhausted and dir.length() > 0.2
+		else:
+			bot_brain.stop()
+	if sprinting:
+		stamina -= SPRINT_COST * delta
+		regen_delay = 0.8
+	else:
+		regen_delay -= delta
+		if regen_delay <= 0.0:
+			stamina += STAMINA_REGEN * delta
+	stamina = clampf(stamina, 0.0, MAX_STAMINA)
+	if stamina <= 0.0:
+		exhausted = true
+	elif stamina >= 25.0:
+		exhausted = false
+	if not is_on_floor():
+		velocity.y -= gravity * delta
+	var target_speed := BOT_SPRINT_SPEED if sprinting else BOT_SPEED
+	var blend := 1.0 - exp(-accel * delta)
+	velocity.x = lerpf(velocity.x, dir.x * target_speed, blend)
+	velocity.z = lerpf(velocity.z, dir.z * target_speed, blend)
+	move_and_slide()

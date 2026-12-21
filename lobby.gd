@@ -1,9 +1,11 @@
 extends Node
 # Pre-match team select. The host owns the list of teams and sends it to everyone.
 
-const MAX_PER_TEAM := 6
-const BLUE := Color(0.35, 0.62, 1.0)
-const ORANGE := Color(1.0, 0.6, 0.2)
+const GLASS := preload("res://glass_ui.gd")
+const MAX_PER_TEAM := 4   # 4 per team, empty spots are filled with AI players
+const BLUE := Color(0.33, 0.55, 0.92)
+const ORANGE := Color(0.96, 0.58, 0.28)
+const NEUTRAL := Color(0.56, 0.58, 0.74)
 
 var main: Node
 var teams := {}       # peer id -> "" / "blue" / "orange"
@@ -13,10 +15,11 @@ var layer: CanvasLayer
 var extra_layer: CanvasLayer
 var lists := {}
 var join_buttons := {}
+var column_counts := {}   # team -> Label showing "1 / 4"
 var hint: Label
-var start_button: Button
-var balance_button: Button
-var change_button: Button
+var start_button: Control
+var balance_button: Control
+var change_button: Control
 var cam: Camera3D
 
 
@@ -37,44 +40,53 @@ func _build_ui() -> void:
 	root.theme = main._get_ui_theme()
 	layer.add_child(root)
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var shade := ColorRect.new()
-	shade.color = Color(0.02, 0.02, 0.06, 0.5)
-	root.add_child(shade)
-	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# a faint lavender veil so the glass cards read well over the arena
+	var veil := ColorRect.new()
+	veil.color = Color(0.55, 0.5, 0.82, 0.14)
+	veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(veil)
+	veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var center := CenterContainer.new()
 	root.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 16)
+	box.add_theme_constant_override("separation", 14)
 	center.add_child(box)
 
-	box.add_child(_label("CHOOSE YOUR TEAM", 42, Color.WHITE))
-	var info := _label(main.hud_info, 14, Color(0.75, 0.8, 0.88))
+	box.add_child(GLASS.IconRect.new("moon", 30.0, Color(1, 1, 1, 0.95)))
+	var heading := GLASS.Pastel.label("CHOOSE YOUR TEAM", 46, Color.WHITE, 800, 1, HORIZONTAL_ALIGNMENT_CENTER)
+	heading.add_theme_color_override("font_shadow_color", Color(0.35, 0.25, 0.6, 0.45))
+	heading.add_theme_constant_override("shadow_offset_y", 3)
+	box.add_child(heading)
+	var info := GLASS.Pastel.label(_info_text(), 15, Color(1, 1, 1, 0.9), 600, 2, HORIZONTAL_ALIGNMENT_CENTER)
 	info.name = "Info"
+	info.add_theme_color_override("font_shadow_color", Color(0.35, 0.25, 0.6, 0.4))
+	info.add_theme_constant_override("shadow_offset_y", 2)
 	box.add_child(info)
+	box.add_child(Control.new())   # a little breathing room above the cards
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 14)
+	row.add_theme_constant_override("separation", 20)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_child(row)
-	_column(row, "blue", "BLUE", BLUE, "Join Blue")
-	_column(row, "", "NO TEAM", Color(0.65, 0.7, 0.78), "Leave team")
-	_column(row, "orange", "ORANGE", ORANGE, "Join Orange")
+	_column(row, "blue", "BLUE TEAM", BLUE, "JOIN BLUE")
+	_column(row, "", "NO TEAM", NEUTRAL, "LEAVE TEAM")
+	_column(row, "orange", "ORANGE TEAM", ORANGE, "JOIN ORANGE")
 
-	hint = _label("", 16, Color(1.0, 0.82, 0.5))
+	hint = GLASS.Pastel.label("", 15, Color(1, 1, 1, 0.92), 600, 0, HORIZONTAL_ALIGNMENT_CENTER)
+	hint.add_theme_color_override("font_shadow_color", Color(0.35, 0.25, 0.6, 0.45))
+	hint.add_theme_constant_override("shadow_offset_y", 2)
 	box.add_child(hint)
 	var bottom := HBoxContainer.new()
 	bottom.alignment = BoxContainer.ALIGNMENT_CENTER
-	bottom.add_theme_constant_override("separation", 12)
+	bottom.add_theme_constant_override("separation", 16)
 	box.add_child(bottom)
-	balance_button = Button.new()
-	balance_button.text = "Auto balance"
-	balance_button.custom_minimum_size = Vector2(200, 54)
+	balance_button = GLASS.PillButton.new("AUTO BALANCE", "outline", 17)
+	balance_button.custom_minimum_size = Vector2(230, 54)
 	balance_button.pressed.connect(auto_balance)
 	bottom.add_child(balance_button)
-	start_button = Button.new()
-	start_button.text = "Start match"
-	start_button.theme_type_variation = "PrimaryButton"
-	start_button.custom_minimum_size = Vector2(260, 54)
+	start_button = GLASS.PillButton.new("START MATCH", "mint", 19)
+	start_button.custom_minimum_size = Vector2(250, 58)
 	start_button.pressed.connect(start_match)
 	bottom.add_child(start_button)
 
@@ -82,51 +94,122 @@ func _build_ui() -> void:
 	extra_layer.layer = 7
 	extra_layer.visible = false
 	add_child(extra_layer)
-	change_button = Button.new()
-	change_button.theme = main._get_ui_theme()
-	change_button.text = "Change teams"
+	change_button = GLASS.PillButton.new("CHANGE TEAMS", "outline", 17)
 	change_button.pressed.connect(back_to_lobby)
 	extra_layer.add_child(change_button)
 	change_button.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	change_button.offset_left = -110
-	change_button.offset_right = 110
-	change_button.offset_top = -184
-	change_button.offset_bottom = -132
+	change_button.offset_left = -120
+	change_button.offset_right = 120
+	change_button.offset_top = -190
+	change_button.offset_bottom = -136
 
 
-func _label(text: String, size: int, color: Color) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	l.add_theme_font_size_override("font_size", size)
-	l.add_theme_color_override("font_color", color)
-	return l
+func _info_text() -> String:
+	# "HOSTING  •  192.168.1.125" for the host, "Connected to ..." for everybody else.
+	var text: String = main.hud_info
+	if not text.begins_with("HOSTING"):
+		return text.replace("\n", "  •  ")
+	var pieces := PackedStringArray()
+	var first := true
+	for line in text.split("\n"):
+		if first:
+			first = false
+			continue
+		pieces.append(line.trim_prefix("LAN / VPN IPs: "))
+	if pieces.is_empty():
+		return "HOSTING"
+	return "HOSTING  •  " + "  •  ".join(pieces)
+
+
+func _deep(team: String) -> Color:
+	if team == "blue":
+		return GLASS.Pastel.BLUE_DEEP
+	if team == "orange":
+		return GLASS.Pastel.ORANGE_DEEP
+	return GLASS.Pastel.MUTED
 
 
 func _column(row: HBoxContainer, team: String, title: String, color: Color, button_text: String) -> void:
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(290, 380)
-	panel.add_theme_stylebox_override("panel", main._box_style(Color(color.r * 0.25, color.g * 0.25, color.b * 0.25, 0.9), color, 2, 18, 16, 16))
+	var tint := Color(1, 1, 1, 0.45)
+	var tint2 := Color(0.93, 0.9, 1.0, 0.32)
+	var kind := "outline"
+	if team == "blue":
+		tint = Color(0.72, 0.84, 1.0, 0.5)
+		tint2 = Color(0.8, 0.84, 1.0, 0.38)
+		kind = "blue"
+	elif team == "orange":
+		tint = Color(1.0, 0.86, 0.76, 0.5)
+		tint2 = Color(1.0, 0.84, 0.84, 0.38)
+		kind = "orange"
+	var panel := GLASS.GlassPanel.new(28.0, 20, tint, tint2)
+	panel.custom_minimum_size = Vector2(298, 400)
 	row.add_child(panel)
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 10)
-	panel.add_child(col)
-	col.add_child(_label(title, 26, color))
+	col.add_theme_constant_override("separation", 12)
+	panel.body.add_child(col)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	col.add_child(head)
+	head.add_child(GLASS.IconRect.new("shield" if team != "" else "noshield", 24.0, color, Color(1, 1, 1, 0.9)))
+	var name_label := GLASS.Pastel.label(title, 21, _deep(team), 800, 1)
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(name_label)
+	if team != "":
+		var count := GLASS.Pastel.label("0 / %d" % MAX_PER_TEAM, 19, _deep(team), 600)
+		head.add_child(count)
+		column_counts[team] = count
+	var title_rule := ColorRect.new()
+	title_rule.color = Color(1, 1, 1, 0.75)
+	title_rule.custom_minimum_size = Vector2(0, 1.5)
+	title_rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(title_rule)
+
 	var list := VBoxContainer.new()
 	list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	list.add_theme_constant_override("separation", 6)
+	list.add_theme_constant_override("separation", 10)
 	col.add_child(list)
 	lists[team] = list
-	var b := Button.new()
-	b.text = button_text
-	b.custom_minimum_size = Vector2(0, 48)
+
+	var b := GLASS.PillButton.new(button_text, kind, 17)
+	b.custom_minimum_size = Vector2(0, 52)
 	b.pressed.connect(func(): request_team.rpc_id(1, team))
 	col.add_child(b)
 	join_buttons[team] = b
 
 
+func _player_chip(text: String, accent: Color, is_me: bool, is_open_slot: bool = false, is_host: bool = false) -> Control:
+	var chip := PanelContainer.new()
+	var bg := Color(1, 1, 1, 0.85) if is_me else Color(1, 1, 1, 0.55)
+	var border := Color(1, 1, 1, 1.0) if is_me else Color(1, 1, 1, 0.8)
+	if is_open_slot:
+		bg = Color(1, 1, 1, 0.34)
+		border = Color(1, 1, 1, 0.5)
+	chip.add_theme_stylebox_override("panel", main._box_style(bg, border, 1, 14, 14, 10))
+	var line := HBoxContainer.new()
+	line.add_theme_constant_override("separation", 10)
+	chip.add_child(line)
+	var dot := Panel.new()
+	dot.custom_minimum_size = Vector2(9, 9)
+	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var dot_color := accent
+	if is_open_slot:
+		dot_color = Color(0.6, 0.62, 0.74, 0.55)
+	dot.add_theme_stylebox_override("panel", main._box_style(dot_color, Color(0, 0, 0, 0), 0, 5, 0, 0))
+	line.add_child(dot)
+	var name_color := GLASS.Pastel.NAVY
+	if is_open_slot:
+		name_color = GLASS.Pastel.SOFT
+	var name_label := GLASS.Pastel.label(text, 17, name_color, 500 if is_open_slot else 600)
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(name_label)
+	if is_host:
+		line.add_child(GLASS.IconRect.new("crown", 18.0, GLASS.Pastel.GOLD))
+	return chip
+
+
 func host_opened() -> void:
-	teams = {1: ""}
+	teams = {} if main.is_dedicated_server else {1: ""}
 	started = false
 	_push()
 
@@ -139,6 +222,7 @@ func add_peer(id: int) -> void:
 func remove_peer(id: int) -> void:
 	teams.erase(id)
 	_push()
+	main.balance_bots()
 
 
 func _push() -> void:
@@ -170,7 +254,7 @@ func refresh() -> void:
 		main.hud_root.visible = not choosing
 	if choosing:
 		cam.make_current()
-	layer.find_child("Info", true, false).text = main.hud_info
+	layer.find_child("Info", true, false).text = _info_text()
 	for team in lists:
 		var list: VBoxContainer = lists[team]
 		for c in list.get_children():
@@ -183,8 +267,20 @@ func refresh() -> void:
 				continue
 			var text: String = "Host" if id == 1 else "Player %d" % number
 			if id == me:
-				text += "  (you)"
-			list.add_child(_label(text, 20, Color(1, 0.92, 0.45) if id == me else Color.WHITE))
+				text += " (you)"
+			var accent: Color = BLUE if team == "blue" else (ORANGE if team == "orange" else NEUTRAL)
+			list.add_child(_player_chip(text, accent, id == me, false, id == 1))
+		if team != "":
+			var taken: int = teams.values().count(team)
+			var team_color: Color = BLUE if team == "blue" else ORANGE
+			column_counts[team].text = "%d / %d" % [taken, MAX_PER_TEAM]
+			for _slot in range(taken, MAX_PER_TEAM):
+				list.add_child(_player_chip("Open slot (AI)", team_color, false, true))
+		elif list.get_child_count() == 0:
+			var waiting_label := GLASS.Pastel.label("Waiting for players...", 16, GLASS.Pastel.SOFT, 500, 0, HORIZONTAL_ALIGNMENT_CENTER)
+			waiting_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			waiting_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			list.add_child(waiting_label)
 		join_buttons[team].disabled = teams[me] == team or (team != "" and teams.values().count(team) >= MAX_PER_TEAM)
 	var waiting: int = teams.values().count("")
 	var host := multiplayer.is_server()
@@ -196,7 +292,7 @@ func refresh() -> void:
 	elif waiting > 0:
 		hint.text = "Waiting for %d player(s) to pick a team" % waiting
 	elif host:
-		hint.text = "Everyone is ready"
+		hint.text = "Empty slots will be filled with AI players"
 	else:
 		hint.text = "Waiting for the host to start the match"
 
@@ -216,6 +312,22 @@ func request_team(team: String) -> void:
 	_push()
 	if started and team != "":
 		main._add_player(id)
+		main.balance_bots()
+	elif main.is_dedicated_server and team != "":
+		_start_dedicated_match()
+
+
+func _start_dedicated_match() -> void:
+	if not multiplayer.is_server() or started or not main.is_dedicated_server:
+		return
+	started = true
+	main.bot_adjustment = 0
+	_push()
+	for id in teams:
+		if teams[id] != "":
+			main._add_player(id)
+	main.balance_bots()
+	main._begin_prematch()
 
 
 func auto_balance() -> void:
@@ -232,9 +344,11 @@ func start_match() -> void:
 	if not multiplayer.is_server() or started or teams.values().has(""):
 		return
 	started = true
+	main.bot_adjustment = 0
 	_push()
 	for id in teams:
 		main._add_player(id)
+	main.balance_bots()
 	main._begin_prematch()
 
 

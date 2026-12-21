@@ -1,0 +1,14 @@
+# Godot editor and imported-resource caches
+.godot/
+.import/
+
+# Exported game binaries
+/*.exe
+/*.tmp
+/export/
+
+# Local patch scripts and backup snapshots
+/_patch/
+/_ui_backup_*/
+*.bak
+*.before-*

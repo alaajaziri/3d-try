@@ -4,24 +4,55 @@ extends Node3D
 const PLAYER_SCENE := preload("res://soccer_player.tscn")
 const BALL_SCENE := preload("res://soccer_ball.tscn")
 const BARRIER_SCENE := preload("res://metal_barrier__game_ready__4k.glb")
+const BOT_BRAIN_SCRIPT := preload("res://bot_brain.gd")
+const GLASS := preload("res://glass_ui.gd")
 
 const PITCH_W := 42.0   # size on X
 const PITCH_L := 70.0  # size on Z
 const MARK := PITCH_L / 100.0  # scales the boxes, circle and spots with the pitch
+# Goal: the visible posts, bar and net use exactly the same sizes as their collision shapes.
+const GOAL_HALF := 4.0      # distance from the middle to the centre of each post
+const GOAL_H := 2.5         # height of the crossbar centre
+const GOAL_R := 0.11        # radius of posts and crossbar
+const GOAL_DEPTH := 3.0     # how far the net goes behind the goal line
+const GOAL_BACK_H := 1.9    # height of the net at the back (the roof slopes down to it)
+var _goal_net_mat: ShaderMaterial
 const SFX_SCRIPT := preload("res://sfx.gd")
 const READY_ROOM_SCRIPT := preload("res://ready_room.gd")
+const CROWD_SCRIPT := preload("res://crowd.gd")
 const GRASS_TUFTS := 60000                   # more = thicker grass, but slower
 const CLOUD_WIND := Vector3(3.0, 0.0, 0.8)  # cloud speed in meters per second
 const CLOUD_WRAP := 165.0
+const TERRAIN_CLOUD_COUNT := 14
+const TERRAIN_CLOUD_GAP := 7.0       # gap kept between a cloud's bounds and the terrain
+const TERRAIN_CLOUD_SPEED := 0.012   # how fast the cloud ring turns around the island (radians/s)
+const DEDICATED_RESTART_DELAY := 10.0
+# Small floating rocks: [position, half width, half length, depth, seed]. Shared by the
+# island builder and the cloud code so the clouds always know where the rocks are.
+const ISLETS: Array = [
+	[Vector3(-60.0, -5.0, -30.0), 5.0, 4.0, 7.0, 31],
+	[Vector3(62.0, -2.0, 22.0), 4.0, 5.5, 8.0, 32],
+	[Vector3(-42.0, -10.0, 62.0), 3.5, 3.0, 6.0, 33],
+	[Vector3(46.0, -8.0, -64.0), 6.0, 4.5, 9.0, 34],
+	[Vector3(72.0, -14.0, -4.0), 2.8, 2.5, 5.0, 35],
+]
 
-const UI_PANEL := Color(0.09, 0.12, 0.18, 0.93)
-const UI_ACCENT := Color(0.18, 0.78, 0.42)
-const UI_TEXT := Color(0.93, 0.96, 0.98)
-const UI_MUTED := Color(0.62, 0.69, 0.78)
-const UI_BLUE := Color(0.35, 0.62, 1.0)
-const UI_ORANGE := Color(1.0, 0.6, 0.2)
+const UI_PANEL := Color(1.0, 1.0, 1.0, 0.5)
+const UI_ACCENT := Color(0.36, 0.8, 0.76)
+const UI_TEXT := Color(0.15, 0.18, 0.36)
+const UI_MUTED := Color(0.42, 0.45, 0.62)
+const UI_BLUE := Color(0.33, 0.55, 0.92)
+const UI_ORANGE := Color(0.96, 0.58, 0.28)
 
-const CONTROLS_TEXT := "WASD move | Shift sprint | Space jump | E slide tackle\nLeft click: pass | Right click: lob | Middle click: pop up\nHold X / C while kicking: curve left / right\nR: reset ball | M: mute | Esc: free mouse | F11: fullscreen | H: hide this panel"
+const CONTROL_HINTS: Array = [
+	["WASD", "Move"], ["SHIFT", "Sprint"],
+	["SPACE", "Jump"], ["E", "Slide tackle"],
+	["LMB", "Pass / shoot (hold)"], ["RMB", "Lob"],
+	["MMB", "Pop up"], ["X / C", "Curve left / right"],
+	["R", "Request a pass"], ["+ / -", "Bots (host)"],
+	["M", "Mute"], ["ESC", "Settings"],
+	["F11", "Fullscreen"], ["H", "Hide this panel"],
+]
 
 var menu: Control
 var menu_cam: Camera3D
@@ -31,7 +62,7 @@ var ip_edit: LineEdit
 var status: Label
 var hud: Label
 var goal_banner: Label
-var replay_button: Button
+var replay_button: Control
 var lobby: Node
 var hud_root: CanvasLayer
 const LOBBY_SCRIPT := preload("res://lobby.gd")
@@ -54,8 +85,14 @@ var local_player: Node3D
 var cloud_layer: Node3D
 var cloud_items: Array[Node3D] = []
 var cloud_time := 0.0
+var terrain_cloud_ring: Node3D
+var terrain_clouds: Array[Node3D] = []
+var terrain_cloud_time := 0.0
+var crowd: Node3D
 var ui_theme: Theme
-var info_panel: Control
+var info_panel: Control        # the controls list (H shows / hides it)
+var controls_header: Label
+var clock_warning := false     # true while the clock is shown in red (last 30 seconds)
 var score_blue_label: Label
 var score_orange_label: Label
 var clock_label: Label
@@ -65,20 +102,30 @@ var world_built := false
 var busy := false
 var prematch := false          # true while everybody waits in the ready room
 var ready_room: Node3D
+var bot_adjustment := 0
+var is_dedicated_server := false
+var dedicated_restart_elapsed := 0.0
 
 
 func _ready() -> void:
-	_build_scenery()
-	_build_menu()
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
+	is_dedicated_server = DisplayServer.get_name() == "headless" or OS.get_cmdline_user_args().has("--server")
+	if is_dedicated_server:
+		_start_dedicated_server()
+		return
+	_build_scenery()
+	_build_menu()
+	_build_perf_pill()
 
 
 func _process(_delta: float) -> void:
+	_update_perf_pill(_delta)
 	_update_clouds(_delta)
+	_update_terrain_clouds(_delta)
 	if menu_cam != null and is_instance_valid(menu_cam):
 		if menu != null and menu.visible:
 			menu_orbit += _delta * 0.08
@@ -98,26 +145,41 @@ func _process(_delta: float) -> void:
 			_sync_clock.rpc(time_remaining)
 		if time_remaining <= 0.0:
 			_finish_by_score()
+	if is_dedicated_server and multiplayer.is_server() and match_over:
+		dedicated_restart_elapsed += _delta
+		if dedicated_restart_elapsed >= DEDICATED_RESTART_DELAY:
+			_begin_match()
 	if hud != null and players != null:
 		var goal_text := "No goal limit" if goal_limit == 0 else "First to %d" % goal_limit
 		var round_state := "MATCH OVER" if match_over else goal_text
-		hud.text = "%s\nPlayers: %d\n\n%s" % [hud_info, players.get_child_count(), CONTROLS_TEXT]
+		hud.text = "PLAYERS  %d" % players.get_child_count()
 		if score_blue_label != null:
 			score_blue_label.text = str(blue_score)
 			score_orange_label.text = str(orange_score)
 			clock_label.text = _format_clock(time_remaining)
 			goal_rule_label.text = round_state
+			var low_time := match_active and not match_over and time_remaining <= 30.0
+			if low_time != clock_warning:
+				clock_warning = low_time
+				clock_label.add_theme_color_override("font_color", Color(1.0, 0.4, 0.34) if low_time else UI_TEXT)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_H and info_panel != null:
 		info_panel.visible = not info_panel.visible
+		if controls_header != null:
+			controls_header.text = "CONTROLS" if info_panel.visible else "H  -  SHOW CONTROLS"
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F11:
 		var is_fullscreen := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 		if is_fullscreen:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		else:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	if event is InputEventKey and event.pressed and not event.echo and multiplayer.is_server() and match_active and not match_over:
+		if event.keycode == KEY_PLUS or event.keycode == KEY_KP_ADD or (event.keycode == KEY_EQUAL and event.shift_pressed):
+			_adjust_bots(1)
+		elif event.keycode == KEY_MINUS or event.keycode == KEY_KP_SUBTRACT:
+			_adjust_bots(-1)
 
 
 # ---------------------------------------------------------------- menu
@@ -128,9 +190,13 @@ func _get_ui_theme() -> Theme:
 	return ui_theme
 
 
-func _box_style(bg: Color, border: Color = Color(0, 0, 0, 0), border_w: int = 0, radius: int = 12, pad_h: int = 12, pad_v: int = 12) -> StyleBoxFlat:
+func _box_style(bg: Color, border: Color = Color(0, 0, 0, 0), border_w: int = 0, radius: int = 12, pad_h: int = 12, pad_v: int = 12, shadow: int = 0) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
+	if shadow > 0:
+		sb.shadow_size = shadow
+		sb.shadow_color = Color(0, 0, 0, 0.35)
+		sb.shadow_offset = Vector2(0, 2)
 	sb.border_color = border
 	sb.set_border_width_all(border_w)
 	sb.set_corner_radius_all(radius)
@@ -142,18 +208,17 @@ func _box_style(bg: Color, border: Color = Color(0, 0, 0, 0), border_w: int = 0,
 
 
 func _make_ui_theme() -> Theme:
+	# Pastel "sky glass" look shared by every screen (buttons, inputs, sliders, popups).
 	var t := Theme.new()
-	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["Segoe UI", "Helvetica Neue", "Arial"])
-	font.font_weight = 600
-	t.default_font = font
+	t.default_font = GLASS.Pastel.font(600, 0)
 	t.default_font_size = 18
 	t.set_color("font_color", "Label", UI_TEXT)
 
-	var normal := _box_style(Color(0.13, 0.17, 0.25), Color(1, 1, 1, 0.10), 1, 12, 18, 10)
-	var hover := _box_style(Color(0.17, 0.24, 0.34), UI_ACCENT, 1, 12, 18, 10)
-	var pressed := _box_style(Color(0.09, 0.13, 0.19), UI_ACCENT, 1, 12, 18, 10)
-	var disabled := _box_style(Color(0.1, 0.12, 0.16, 0.6), Color(1, 1, 1, 0.05), 1, 12, 18, 10)
+	var no_border := Color(0, 0, 0, 0)
+	var normal := _box_style(Color(1, 1, 1, 0.5), Color(1, 1, 1, 0.9), 1, 22, 22, 10)
+	var hover := _box_style(Color(1, 1, 1, 0.78), Color(1, 1, 1, 1.0), 1, 22, 22, 10)
+	var pressed := _box_style(Color(0.88, 0.84, 1.0, 0.85), Color(1, 1, 1, 1.0), 1, 22, 22, 10)
+	var disabled := _box_style(Color(1, 1, 1, 0.22), Color(1, 1, 1, 0.4), 1, 22, 22, 10)
 	for type_name in ["Button", "OptionButton"]:
 		t.set_stylebox("normal", type_name, normal)
 		t.set_stylebox("hover", type_name, hover)
@@ -161,52 +226,86 @@ func _make_ui_theme() -> Theme:
 		t.set_stylebox("disabled", type_name, disabled)
 		t.set_stylebox("focus", type_name, StyleBoxEmpty.new())
 		t.set_color("font_color", type_name, UI_TEXT)
-		t.set_color("font_hover_color", type_name, Color.WHITE)
-		t.set_color("font_pressed_color", type_name, Color.WHITE)
+		t.set_color("font_hover_color", type_name, UI_TEXT)
+		t.set_color("font_pressed_color", type_name, UI_TEXT)
 		t.set_color("font_focus_color", type_name, UI_TEXT)
+		t.set_color("font_disabled_color", type_name, Color(UI_MUTED, 0.6))
 		t.set_font_size("font_size", type_name, 18)
 
 	t.set_type_variation("PrimaryButton", "Button")
-	t.set_stylebox("normal", "PrimaryButton", _box_style(UI_ACCENT, Color(0, 0, 0, 0), 0, 12, 18, 12))
-	t.set_stylebox("hover", "PrimaryButton", _box_style(Color(0.3, 0.88, 0.54), Color(0, 0, 0, 0), 0, 12, 18, 12))
-	t.set_stylebox("pressed", "PrimaryButton", _box_style(Color(0.12, 0.6, 0.32), Color(0, 0, 0, 0), 0, 12, 18, 12))
-	t.set_color("font_color", "PrimaryButton", Color(0.03, 0.1, 0.05))
-	t.set_color("font_hover_color", "PrimaryButton", Color(0.03, 0.1, 0.05))
-	t.set_color("font_pressed_color", "PrimaryButton", Color(0.9, 1.0, 0.92))
-	t.set_color("font_focus_color", "PrimaryButton", Color(0.03, 0.1, 0.05))
+	t.set_stylebox("normal", "PrimaryButton", _box_style(Color(0.6, 0.93, 0.84, 0.95), Color(1, 1, 1, 0.9), 1, 22, 22, 12))
+	t.set_stylebox("hover", "PrimaryButton", _box_style(Color(0.72, 0.97, 0.9, 1.0), Color(1, 1, 1, 1.0), 1, 22, 22, 12))
+	t.set_stylebox("pressed", "PrimaryButton", _box_style(Color(0.46, 0.84, 0.74, 1.0), Color(1, 1, 1, 1.0), 1, 22, 22, 12))
+	t.set_color("font_color", "PrimaryButton", Color(0.06, 0.3, 0.27))
+	t.set_color("font_hover_color", "PrimaryButton", Color(0.06, 0.3, 0.27))
+	t.set_color("font_pressed_color", "PrimaryButton", Color(0.04, 0.22, 0.2))
+	t.set_color("font_focus_color", "PrimaryButton", Color(0.06, 0.3, 0.27))
 
-	t.set_stylebox("panel", "PopupMenu", _box_style(Color(0.08, 0.11, 0.17, 0.98), Color(1, 1, 1, 0.12), 1, 10, 6, 6))
-	t.set_stylebox("hover", "PopupMenu", _box_style(Color(0.18, 0.46, 0.3, 0.9), Color(0, 0, 0, 0), 0, 6, 6, 4))
+	t.set_stylebox("panel", "PopupMenu", _box_style(Color(0.97, 0.95, 1.0, 0.97), Color(1, 1, 1, 1.0), 1, 16, 8, 8, 14))
+	t.set_stylebox("hover", "PopupMenu", _box_style(Color(0.84, 0.8, 1.0, 0.7), no_border, 0, 10, 6, 4))
 	t.set_color("font_color", "PopupMenu", UI_TEXT)
-	t.set_color("font_hover_color", "PopupMenu", Color.WHITE)
+	t.set_color("font_hover_color", "PopupMenu", UI_TEXT)
 	t.set_constant("v_separation", "PopupMenu", 8)
 
-	t.set_stylebox("normal", "LineEdit", _box_style(Color(0.06, 0.08, 0.13), Color(1, 1, 1, 0.12), 1, 10, 14, 10))
-	t.set_stylebox("focus", "LineEdit", _box_style(Color(0.06, 0.08, 0.13), UI_ACCENT, 2, 10, 14, 10))
+	t.set_stylebox("normal", "LineEdit", _box_style(Color(1, 1, 1, 0.55), Color(1, 1, 1, 0.9), 1, 18, 16, 10))
+	t.set_stylebox("focus", "LineEdit", _box_style(Color(1, 1, 1, 0.75), UI_ACCENT, 2, 18, 16, 10))
 	t.set_color("font_color", "LineEdit", UI_TEXT)
-	t.set_color("font_placeholder_color", "LineEdit", Color(0.5, 0.56, 0.65))
+	t.set_color("font_placeholder_color", "LineEdit", Color(UI_MUTED, 0.7))
 	t.set_color("caret_color", "LineEdit", UI_ACCENT)
 	t.set_font_size("font_size", "LineEdit", 18)
+
+	# Sliders (settings menu): soft track, teal filled part, lilac round grabber.
+	t.set_stylebox("slider", "HSlider", _box_style(Color(0.4, 0.4, 0.7, 0.2), no_border, 0, 4, 0, 3))
+	t.set_stylebox("grabber_area", "HSlider", _box_style(UI_ACCENT, no_border, 0, 4, 0, 3))
+	t.set_stylebox("grabber_area_highlight", "HSlider", _box_style(Color(0.5, 0.9, 0.85), no_border, 0, 4, 0, 3))
+	t.set_icon("grabber", "HSlider", _dot_texture(22, Color(0.52, 0.55, 0.9)))
+	t.set_icon("grabber_highlight", "HSlider", _dot_texture(22, Color(0.62, 0.65, 0.98)))
+	t.set_icon("grabber_disabled", "HSlider", _dot_texture(22, Color(0.7, 0.72, 0.8)))
 	return t
 
 
+func _dot_texture(diameter: int, color: Color) -> ImageTexture:
+	# A small anti-aliased circle, used as the slider handle.
+	var img := Image.create(diameter, diameter, false, Image.FORMAT_RGBA8)
+	var centre := (diameter - 1) * 0.5
+	var radius := diameter * 0.5
+	for y in diameter:
+		for x in diameter:
+			var alpha := clampf(radius - Vector2(x - centre, y - centre).length(), 0.0, 1.0)
+			img.set_pixel(x, y, Color(color.r, color.g, color.b, alpha))
+	return ImageTexture.create_from_image(img)
+
+
+func _keycap(text: String) -> Control:
+	var cap := PanelContainer.new()
+	cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cap.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	cap.add_theme_stylebox_override("panel", _box_style(Color(1, 1, 1, 0.55), Color(0.55, 0.57, 0.78, 0.4), 1, 6, 8, 1))
+	cap.add_child(GLASS.Pastel.label(text, 12, UI_TEXT, 700, 0, HORIZONTAL_ALIGNMENT_CENTER))
+	return cap
+
+
+func _build_controls_grid() -> GridContainer:
+	var grid := GridContainer.new()
+	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 6)
+	for hint in CONTROL_HINTS:
+		grid.add_child(_keycap(hint[0]))
+		var action := GLASS.Pastel.label(hint[1], 14, UI_TEXT, 500)
+		action.custom_minimum_size = Vector2(112, 0)
+		grid.add_child(action)
+	return grid
+
+
 func _section_label(text: String) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_size_override("font_size", 13)
-	l.add_theme_color_override("font_color", UI_MUTED)
-	return l
+	return GLASS.Pastel.label(text, 15, UI_TEXT, 700, 2)
 
 
 func _hud_label(text: String, font_size: int, color: Color) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	l.add_theme_font_size_override("font_size", font_size)
-	l.add_theme_color_override("font_color", color)
-	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.5))
-	l.add_theme_constant_override("outline_size", 3)
-	return l
+	return GLASS.Pastel.label(text, font_size, color, 700, 0, HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _spacer(height: float) -> Control:
@@ -339,19 +438,13 @@ func _build_island() -> void:
 	var mat := _island_material()
 	var island := MeshInstance3D.new()
 	island.name = "FloatingIsland"
-	island.mesh = _make_island_mesh(PITCH_W / 2.0 + 7.0, PITCH_L / 2.0 + 8.0, 34.0, 7)
+	# a little wider than before so the stands (see crowd.gd) have room on the grass lip
+	island.mesh = _make_island_mesh(PITCH_W / 2.0 + 12.0, PITCH_L / 2.0 + 13.0, 34.0, 7)
 	island.material_override = mat
 	island.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_add_world_node(island)
 
-	var floaters := [
-		[Vector3(-60.0, -5.0, -30.0), 5.0, 4.0, 7.0, 31],
-		[Vector3(62.0, -2.0, 22.0), 4.0, 5.5, 8.0, 32],
-		[Vector3(-42.0, -10.0, 62.0), 3.5, 3.0, 6.0, 33],
-		[Vector3(46.0, -8.0, -64.0), 6.0, 4.5, 9.0, 34],
-		[Vector3(72.0, -14.0, -4.0), 2.8, 2.5, 5.0, 35],
-	]
-	for f in floaters:
+	for f in ISLETS:
 		var islet := MeshInstance3D.new()
 		islet.mesh = _make_island_mesh(float(f[1]), float(f[2]), float(f[3]), int(f[4]))
 		islet.material_override = mat
@@ -361,102 +454,76 @@ func _build_island() -> void:
 		_add_world_node(islet)
 
 
+func _build_crowd() -> void:
+	# Stepped stands and a low-poly crowd around the pitch (all the work is in crowd.gd).
+	crowd = CROWD_SCRIPT.new()
+	crowd.name = "Crowd"
+	crowd.call("setup", PITCH_W, PITCH_L)
+	_add_world_node(crowd)
+
+
 # ---------------------------------------------------------------- menu (sky style)
 
 const MENU_WHITE := Color(1, 1, 1)
-const MENU_INK := Color(0.08, 0.17, 0.5)
+const MENU_INK := Color(0.15, 0.18, 0.36)
+
+var perf_label: Label
+var perf_timer := 0.0
 
 
 func _make_menu_theme() -> Theme:
-	var t := Theme.new()
-	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["Bahnschrift", "Agency FB", "Segoe UI", "Arial"])
-	font.font_weight = 600
-	t.default_font = font
-	t.default_font_size = 22
-	t.set_color("font_color", "Label", MENU_WHITE)
-
-	var normal := _box_style(Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.85), 2, 0, 14, 6)
-	var hover := _box_style(Color(1, 1, 1, 0.96), MENU_WHITE, 2, 0, 14, 6)
-	var pressed := _box_style(Color(0.8, 0.9, 1.0, 1.0), MENU_WHITE, 2, 0, 14, 6)
-	t.set_stylebox("normal", "Button", normal)
-	t.set_stylebox("hover", "Button", hover)
-	t.set_stylebox("pressed", "Button", pressed)
-	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
-	t.set_color("font_color", "Button", MENU_WHITE)
-	t.set_color("font_hover_color", "Button", MENU_INK)
-	t.set_color("font_pressed_color", "Button", MENU_INK)
-	t.set_color("font_focus_color", "Button", MENU_WHITE)
-	t.set_font_size("font_size", "Button", 22)
-
-	t.set_stylebox("normal", "LineEdit", _box_style(Color(0.0, 0.05, 0.25, 0.28), Color(1, 1, 1, 0.6), 2, 0, 14, 8))
-	t.set_stylebox("focus", "LineEdit", _box_style(Color(0.0, 0.05, 0.25, 0.4), MENU_WHITE, 2, 0, 14, 8))
-	t.set_color("font_color", "LineEdit", MENU_WHITE)
-	t.set_color("font_placeholder_color", "LineEdit", Color(1, 1, 1, 0.5))
-	t.set_color("caret_color", "LineEdit", MENU_WHITE)
-	t.set_font_size("font_size", "LineEdit", 22)
-	return t
+	return _get_ui_theme()   # the menu shares the pastel theme with every other screen
 
 
-func _menu_line() -> ColorRect:
+func _menu_rule() -> ColorRect:
 	var line := ColorRect.new()
-	line.color = Color(1, 1, 1, 0.8)
+	line.color = Color(1, 1, 1, 0.75)
 	line.custom_minimum_size = Vector2(0, 2)
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return line
 
 
 func _menu_caption(text: String) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_size_override("font_size", 14)
-	l.add_theme_color_override("font_color", Color(1, 1, 1, 0.65))
-	return l
+	return GLASS.Pastel.label(text, 13, GLASS.Pastel.MUTED, 600, 2)
 
 
-func _menu_button(text: String, font_size: int, min_size: Vector2) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.custom_minimum_size = min_size
-	b.focus_mode = Control.FOCUS_NONE
-	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	b.add_theme_font_size_override("font_size", font_size)
-	return b
+func _build_perf_pill() -> void:
+	# Small frosted tab in the top-left corner: FPS, frame time and the graphics API.
+	var layer := CanvasLayer.new()
+	layer.layer = 40
+	add_child(layer)
+	var pill := GLASS.GlassPanel.new(16.0, 10, Color(1, 1, 1, 0.5), Color(1, 1, 1, 0.4), 0.15)
+	pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill.body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill.set_pad(32, 26, 18, 10)
+	layer.add_child(pill)
+	pill.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	pill.offset_left = -296
+	pill.offset_top = 12
+	pill.offset_right = -16
+	pill.offset_bottom = 68
+	perf_label = GLASS.Pastel.label("", 15, GLASS.Pastel.NAVY, 600)
+	pill.body.add_child(perf_label)
+	_update_perf_pill(0.0)
 
 
-func _menu_selector(caption: String, option: OptionButton) -> Control:
-	# "<  value  >" row. The hidden OptionButton still holds the real choice.
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	row.custom_minimum_size = Vector2(0, 54)
-	option.hide()
-	row.add_child(option)
-	var left := _menu_button("‹", 34, Vector2(52, 52))
-	row.add_child(left)
-	var mid := VBoxContainer.new()
-	mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mid.alignment = BoxContainer.ALIGNMENT_CENTER
-	mid.add_theme_constant_override("separation", -2)
-	mid.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var cap := _menu_caption(caption)
-	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mid.add_child(cap)
-	var value := Label.new()
-	value.text = option.get_item_text(option.selected)
-	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	value.add_theme_font_size_override("font_size", 26)
-	mid.add_child(value)
-	row.add_child(mid)
-	var right := _menu_button("›", 34, Vector2(52, 52))
-	row.add_child(right)
-	var step := func(dir: int) -> void:
-		var idx := posmod(option.selected + dir, option.item_count)
-		option.select(idx)
-		value.text = option.get_item_text(idx)
-		option.item_selected.emit(idx)
-	left.pressed.connect(step.bind(-1))
-	right.pressed.connect(step.bind(1))
-	return row
+func _update_perf_pill(delta: float) -> void:
+	if perf_label == null:
+		return
+	perf_timer -= delta
+	if perf_timer > 0.0:
+		return
+	perf_timer = 0.25
+	var fps := Engine.get_frames_per_second()
+	var api := _render_api()
+	perf_label.text = "%d FPS   •   %.1f ms   •   %s" % [fps, 1000.0 / maxf(float(fps), 1.0), api]
+
+
+func _render_api() -> String:
+	# Forward+ / Mobile run on a RenderingDevice (Vulkan or D3D12), Compatibility runs on OpenGL.
+	if RenderingServer.get_rendering_device() == null:
+		return "OPENGL"
+	return str(ProjectSettings.get_setting("rendering/rendering_device/driver.windows", "vulkan")).to_upper()
 
 
 func _build_menu() -> void:
@@ -466,84 +533,50 @@ func _build_menu() -> void:
 
 	menu = Control.new()
 	menu.theme = _make_menu_theme()
+	menu.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(menu)
 	menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	# Dark fade on the left so the menu stays readable over the 3D arena.
-	var shade := Gradient.new()
-	shade.colors = PackedColorArray([Color(0.02, 0.06, 0.2, 0.7), Color(0.02, 0.06, 0.2, 0.0)])
-	shade.offsets = PackedFloat32Array([0.0, 1.0])
-	var shade_tex := GradientTexture2D.new()
-	shade_tex.gradient = shade
-	shade_tex.fill = GradientTexture2D.FILL_LINEAR
-	shade_tex.fill_from = Vector2(0.0, 0.5)
-	shade_tex.fill_to = Vector2(1.0, 0.5)
-	shade_tex.width = 256
-	shade_tex.height = 16
-	var shade_rect := TextureRect.new()
-	shade_rect.texture = shade_tex
-	shade_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	shade_rect.stretch_mode = TextureRect.STRETCH_SCALE
-	shade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	menu.add_child(shade_rect)
-	shade_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	shade_rect.set_anchor(SIDE_RIGHT, 0.6, true, false)
+	# Title, top centre
+	var title_box := VBoxContainer.new()
+	title_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_box.add_theme_constant_override("separation", 4)
+	menu.add_child(title_box)
+	title_box.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	title_box.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	title_box.offset_top = 36
+	title_box.add_child(GLASS.IconRect.new("ball", 34.0, Color(0.46, 0.46, 0.72), Color(1, 1, 1, 0.95)))
+	var title := GLASS.Pastel.label("SKY ARENA", 60, Color.WHITE, 400, 14, HORIZONTAL_ALIGNMENT_CENTER)
+	title.add_theme_color_override("font_shadow_color", Color(0.4, 0.3, 0.65, 0.38))
+	title.add_theme_constant_override("shadow_offset_x", 0)
+	title.add_theme_constant_override("shadow_offset_y", 4)
+	title_box.add_child(title)
 
-	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 70)
-	margin.add_theme_constant_override("margin_top", 34)
-	margin.add_theme_constant_override("margin_right", 70)
-	margin.add_theme_constant_override("margin_bottom", 24)
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	menu.add_child(margin)
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-
+	# Settings panel, left
+	var panel := GLASS.GlassPanel.new(34.0, 26)
+	menu.add_child(panel)
+	panel.position = Vector2(74, 150)
 	var column := VBoxContainer.new()
-	column.custom_minimum_size = Vector2(520, 0)
-	column.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	column.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	column.add_theme_constant_override("separation", 10)
-	margin.add_child(column)
-
-	# Title: line - black tag - line
-	var title_row := HBoxContainer.new()
-	title_row.add_theme_constant_override("separation", 0)
-	title_row.custom_minimum_size = Vector2(0, 44)
-	column.add_child(title_row)
-	var line_left := _menu_line()
-	line_left.custom_minimum_size = Vector2(30, 2)
-	line_left.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	title_row.add_child(line_left)
-	var tag := PanelContainer.new()
-	tag.add_theme_stylebox_override("panel", _box_style(Color(0, 0, 0, 1), Color(0, 0, 0, 0), 0, 8, 24, 4))
-	var title := Label.new()
-	title.text = "3D SOCCER"
-	title.add_theme_font_size_override("font_size", 26)
-	tag.add_child(title)
-	title_row.add_child(tag)
-	var line_right := _menu_line()
-	line_right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	line_right.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	title_row.add_child(line_right)
+	column.custom_minimum_size = Vector2(368, 0)
+	column.add_theme_constant_override("separation", 14)
+	panel.body.add_child(column)
 
 	time_limit_option = OptionButton.new()
 	for minutes in [5, 10, 15, 20, 30, 45]:
-		time_limit_option.add_item("%d MINUTES" % minutes, minutes)
+		time_limit_option.add_item("%d MIN" % minutes, minutes)
 	time_limit_option.select(1)
-	column.add_child(_menu_selector("MATCH LENGTH", time_limit_option))
-	column.add_child(_menu_line())
+	column.add_child(GLASS.Selector.new("MATCH LENGTH", time_limit_option))
 
 	goal_limit_option = OptionButton.new()
-	goal_limit_option.add_item("NO GOAL LIMIT", 0)
+	goal_limit_option.add_item("NO LIMIT", 0)
 	goal_limit_option.add_item("FIRST TO 3", 3)
 	goal_limit_option.add_item("FIRST TO 5", 5)
 	goal_limit_option.add_item("FIRST TO 10", 10)
 	goal_limit_option.select(2)
-	column.add_child(_menu_selector("GOAL LIMIT", goal_limit_option))
-	column.add_child(_menu_line())
+	column.add_child(GLASS.Selector.new("GOAL LIMIT", goal_limit_option))
 
 	var fps_option := OptionButton.new()
-	fps_option.add_item("VSYNC (SCREEN)", 1)   # id 1 = follow the monitor
+	fps_option.add_item("VSYNC", 1)   # id 1 = follow the monitor
 	for fps in [30, 60, 75, 120, 144, 240]:
 		fps_option.add_item("%d FPS" % fps, fps)
 	fps_option.add_item("UNLIMITED", 0)
@@ -553,61 +586,68 @@ func _build_menu() -> void:
 	fps_option.select(maxi(fps_option.get_item_index(choice), 0))
 	_apply_fps_limit(fps_option.get_selected_id())
 	fps_option.item_selected.connect(func(index: int): _on_fps_selected(fps_option.get_item_id(index)))
-	column.add_child(_menu_selector("FPS LIMIT", fps_option))
-	column.add_child(_menu_line())
+	column.add_child(GLASS.Selector.new("FPS LIMIT", fps_option))
 
-	column.add_child(_menu_caption("HOST IP ADDRESS"))
+	column.add_child(_menu_rule())
+
+	# Host IP card with a small JOIN pill
+	var ip_card := PanelContainer.new()
+	ip_card.add_theme_stylebox_override("panel", _box_style(Color(1, 1, 1, 0.6), Color(1, 1, 1, 0.95), 1, 24, 22, 12))
+	column.add_child(ip_card)
 	var ip_row := HBoxContainer.new()
 	ip_row.add_theme_constant_override("separation", 10)
-	column.add_child(ip_row)
+	ip_card.add_child(ip_row)
+	var ip_col := VBoxContainer.new()
+	ip_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ip_col.add_theme_constant_override("separation", 0)
+	ip_row.add_child(ip_col)
+	ip_col.add_child(_menu_caption("HOST IP"))
 	ip_edit = LineEdit.new()
 	ip_edit.text = "127.0.0.1"
-	ip_edit.placeholder_text = "Host IP address"
-	ip_edit.custom_minimum_size = Vector2(0, 48)
-	ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ip_row.add_child(ip_edit)
-	var join_btn := _menu_button("JOIN", 22, Vector2(150, 48))
+	ip_edit.placeholder_text = "IP address or wss://server"
+	ip_edit.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	ip_edit.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	ip_edit.add_theme_font_size_override("font_size", 24)
+	ip_edit.add_theme_font_override("font", GLASS.Pastel.font(700, 0))
+	ip_edit.text_submitted.connect(func(_text: String): _on_join_pressed())  # Enter = Join
+	ip_col.add_child(ip_edit)
+	var join_btn := GLASS.PillButton.new("JOIN", "outline", 15)
+	join_btn.custom_minimum_size = Vector2(92, 40)
+	join_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	join_btn.pressed.connect(_on_join_pressed)
 	ip_row.add_child(join_btn)
 
-	column.add_child(_spacer(6))
-	var host_btn := _menu_button("HOST GAME  (LAN / VPN)", 30, Vector2(0, 62))
+	var host_btn := GLASS.PillButton.new("HOST GAME", "primary", 28, "ball")
+	host_btn.custom_minimum_size = Vector2(0, 74)
+	host_btn.tooltip_text = "Host a match on your LAN / VPN"
 	host_btn.pressed.connect(_on_host_pressed.bind(false))
 	column.add_child(host_btn)
-	var upnp_btn := _menu_button("HOST + OPEN ROUTER PORT (UPNP)", 18, Vector2(0, 44))
+	var upnp_btn := GLASS.PillButton.new("PORT (UPNP)", "outline", 18)
+	upnp_btn.custom_minimum_size = Vector2(0, 50)
+	upnp_btn.tooltip_text = "Host and ask your router to open the port with UPnP"
 	upnp_btn.pressed.connect(_on_host_pressed.bind(true))
 	column.add_child(upnp_btn)
 
-	status = Label.new()
+	var quit_btn := GLASS.PillButton.new("QUIT", "text", 18)
+	quit_btn.text_color = GLASS.Pastel.CORAL
+	quit_btn.custom_minimum_size = Vector2(0, 36)
+	quit_btn.pressed.connect(func(): get_tree().quit())
+	column.add_child(quit_btn)
+	var fullscreen_hint := GLASS.Pastel.label("F11  •  Fullscreen", 14, GLASS.Pastel.MUTED, 500, 0, HORIZONTAL_ALIGNMENT_CENTER)
+	column.add_child(fullscreen_hint)
+
+	# Connection / error messages, under the panel
+	status = GLASS.Pastel.label("", 16, GLASS.Pastel.CORAL, 600)
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	status.add_theme_font_size_override("font_size", 15)
-	status.add_theme_color_override("font_color", Color(1.0, 0.92, 0.6))
-	status.add_theme_color_override("font_outline_color", Color(0.04, 0.1, 0.4, 0.8))
-	status.add_theme_constant_override("outline_size", 4)
-	column.add_child(status)
-
-
-func _team_block(title: String, color: Color) -> Array:
-	var panel := PanelContainer.new()
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.custom_minimum_size = Vector2(176, 0)
-	panel.add_theme_stylebox_override("panel", _box_style(Color(color.r * 0.55, color.g * 0.55, color.b * 0.55, 0.88), color, 2, 14, 16, 4))
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 14)
-	panel.add_child(row)
-	var name_label := _hud_label(title, 17, Color.WHITE)
-	var score := _hud_label("0", 42, Color.WHITE)
-	score.custom_minimum_size = Vector2(42, 0)
-	if title == "BLUE":
-		row.add_child(name_label)
-		row.add_child(score)
-	else:
-		row.add_child(score)
-		row.add_child(name_label)
-	return [panel, score]
+	status.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.85))
+	status.add_theme_constant_override("outline_size", 5)
+	menu.add_child(status)
+	status.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	status.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	status.offset_left = 74
+	status.offset_right = 494
+	status.offset_top = -80
+	status.offset_bottom = -24
 
 
 func _build_hud() -> void:
@@ -615,6 +655,23 @@ func _build_hud() -> void:
 	var hud_layer := CanvasLayer.new()
 	hud_layer.layer = 5
 
+	# Scoreboard, top centre
+	var board := GLASS.ScoreBoard.new()
+	hud_layer.add_child(board)
+	board.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	board.pivot_offset = Vector2(GLASS.ScoreBoard.W * 0.5, GLASS.ScoreBoard.H * 0.5)
+	board.scale = Vector2(0.9, 0.9)
+	board.offset_left = -GLASS.ScoreBoard.W * 0.5
+	board.offset_right = GLASS.ScoreBoard.W * 0.5
+	board.offset_top = 8.0
+	board.offset_bottom = GLASS.ScoreBoard.H + 8.0
+	score_blue_label = board.blue_label
+	score_orange_label = board.orange_label
+	clock_label = board.clock_label
+	goal_rule_label = board.rule_label
+	clock_warning = false
+
+	# Controls card, bottom left. H hides the controls list.
 	var margin := MarginContainer.new()
 	margin.theme = ui
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -622,55 +679,33 @@ func _build_hud() -> void:
 		margin.add_theme_constant_override("margin_" + side, 16)
 	hud_layer.add_child(margin)
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-
-	# Scoreboard, top centre
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	row.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	row.add_theme_constant_override("separation", 6)
-	margin.add_child(row)
-
-	var blue := _team_block("BLUE", UI_BLUE)
-	row.add_child(blue[0])
-	score_blue_label = blue[1]
-
-	var clock_panel := PanelContainer.new()
-	clock_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	clock_panel.custom_minimum_size = Vector2(150, 0)
-	clock_panel.add_theme_stylebox_override("panel", _box_style(Color(0.04, 0.05, 0.09, 0.88), Color(1, 1, 1, 0.16), 1, 14, 12, 6))
-	var middle := VBoxContainer.new()
-	middle.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	middle.alignment = BoxContainer.ALIGNMENT_CENTER
-	middle.add_theme_constant_override("separation", -4)
-	clock_label = _hud_label("00:00", 32, UI_TEXT)
-	goal_rule_label = _hud_label("", 12, UI_MUTED)
-	middle.add_child(clock_label)
-	middle.add_child(goal_rule_label)
-	clock_panel.add_child(middle)
-	row.add_child(clock_panel)
-
-	var orange := _team_block("ORANGE", UI_ORANGE)
-	row.add_child(orange[0])
-	score_orange_label = orange[1]
-
-	# Info + controls, bottom left. H hides it.
-	var info := PanelContainer.new()
+	var info := GLASS.GlassPanel.new(24.0, 20, Color(1, 1, 1, 0.42), Color(0.96, 0.98, 0.92, 0.32), 0.16)
 	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info.body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	info.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	info.size_flags_vertical = Control.SIZE_SHRINK_END
-	info.add_theme_stylebox_override("panel", _box_style(Color(0.04, 0.05, 0.09, 0.62), Color(1, 1, 1, 0.10), 1, 12, 14, 10))
-	hud = Label.new()
-	hud.add_theme_font_size_override("font_size", 12)
-	hud.add_theme_color_override("font_color", UI_TEXT)
-	info.add_child(hud)
 	margin.add_child(info)
-	info_panel = info
+	var info_box := VBoxContainer.new()
+	info_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info_box.add_theme_constant_override("separation", 8)
+	info.body.add_child(info_box)
+	controls_header = _section_label("CONTROLS")
+	info_box.add_child(controls_header)
+	var rule := ColorRect.new()
+	rule.color = Color(1, 1, 1, 0.7)
+	rule.custom_minimum_size = Vector2(0, 1)
+	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info_box.add_child(rule)
+	var controls := _build_controls_grid()
+	info_box.add_child(controls)
+	hud = GLASS.Pastel.label("", 13, GLASS.Pastel.MUTED, 600, 2)
+	info_box.add_child(hud)
+	info_panel = controls
 
 	# crosshair
 	var dot := Panel.new()
 	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dot.add_theme_stylebox_override("panel", _box_style(Color(1, 1, 1, 0.8), Color(0, 0, 0, 0.5), 1, 4, 0, 0))
+	dot.add_theme_stylebox_override("panel", _box_style(Color(1, 1, 1, 0.9), Color(0.15, 0.18, 0.36, 0.35), 1, 4, 0, 0))
 	hud_layer.add_child(dot)
 	dot.set_anchors_preset(Control.PRESET_CENTER)
 	dot.offset_left = -3
@@ -686,23 +721,24 @@ func _build_hud() -> void:
 	goal_banner.pivot_offset = Vector2(340, 75)
 	goal_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	goal_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	goal_banner.add_theme_font_override("font", GLASS.Pastel.font(800, 2))
 	goal_banner.add_theme_font_size_override("font_size", 58)
-	goal_banner.add_theme_color_override("font_color", Color(1.0, 0.88, 0.25))
-	goal_banner.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.08))
+	goal_banner.add_theme_color_override("font_color", Color(1.0, 0.92, 0.55))
+	goal_banner.add_theme_color_override("font_outline_color", Color(0.35, 0.27, 0.6, 0.9))
 	goal_banner.add_theme_constant_override("outline_size", 12)
 	goal_banner.hide()
 	hud_layer.add_child(goal_banner)
 
-	replay_button = Button.new()
-	replay_button.theme = ui
-	replay_button.theme_type_variation = "PrimaryButton"
-	replay_button.text = "Play again"
+	replay_button = GLASS.PillButton.new("PLAY AGAIN", "mint", 24)
+	hud_layer.add_child(replay_button)
 	replay_button.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	replay_button.position = Vector2(-110, -120)
-	replay_button.size = Vector2(220, 54)
+	replay_button.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	replay_button.offset_left = -140
+	replay_button.offset_right = 140
+	replay_button.offset_top = -170
+	replay_button.offset_bottom = -100
 	replay_button.pressed.connect(_on_replay_pressed)
 	replay_button.hide()
-	hud_layer.add_child(replay_button)
 	hud_root = hud_layer
 	_add_world_node(hud_layer)
 
@@ -719,7 +755,7 @@ func _on_join_pressed() -> void:
 		status.text = "Could not start the connection (error %d)." % err
 		return
 	status.text = "Connecting to %s ..." % ip
-	hud_info = "Connected to %s:%d" % [ip, Network.DEFAULT_PORT]
+	hud_info = "Connected to %s" % ip if Network.is_websocket_address(ip) else "Connected to %s:%d" % [ip, Network.DEFAULT_PORT]
 	# The world is built right away (under the menu) so the spawner exists
 	# before the host sends us the players.
 	_start_world()
@@ -820,6 +856,7 @@ func _on_portal_crossed() -> void:
 
 func _begin_match(from_prematch: bool = false) -> void:
 	match_generation += 1
+	dedicated_restart_elapsed = 0.0
 	blue_score = 0
 	orange_score = 0
 	time_remaining = float(match_minutes * 60)
@@ -906,6 +943,25 @@ func _request_replay() -> void:
 		_begin_match()
 
 
+@rpc("any_peer", "call_remote", "reliable")
+func request_bot_pass() -> void:
+	if not multiplayer.is_server() or not match_active or match_over or players == null:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		sender = 1
+	var requester := players.get_node_or_null(str(sender)) as Node3D
+	if requester == null or bool(requester.get("is_bot")):
+		return
+	var team := str(requester.call("team_name"))
+	if team not in ["blue", "orange"]:
+		return
+	for player in players.get_children():
+		if bool(player.get("is_bot")) and str(player.call("team_name")) == team:
+			BOT_BRAIN_SCRIPT.request_pass_to(team, str(sender))
+			return
+
+
 func _on_peer_disconnected(id: int) -> void:
 	if multiplayer.is_server() and players != null:
 		var p := players.get_node_or_null(str(id))
@@ -922,7 +978,10 @@ func _on_connected_to_server() -> void:
 
 
 func _on_connection_failed() -> void:
-	_return_to_menu.call_deferred("Connection failed. Check the IP, that the host is running, and the firewall / port forwarding (UDP %d)." % Network.DEFAULT_PORT)
+	if Network.is_websocket_address(ip_edit.text.strip_edges()):
+		_return_to_menu.call_deferred("Connection failed. Check the secure WebSocket URL and that the server is running.")
+	else:
+		_return_to_menu.call_deferred("Connection failed. Check the IP, that the host is running, and the firewall / port forwarding (UDP %d)." % Network.DEFAULT_PORT)
 
 
 func _on_server_disconnected() -> void:
@@ -949,12 +1008,13 @@ func _start_world() -> void:
 	match_over = false
 	goal_locked = false
 	_build_scenery()
-	var sfx := SFX_SCRIPT.new()
-	sfx.name = "Sfx"
-	_add_world_node(sfx)
-	var fx: Node3D = load("res://fx.gd").new()
-	fx.name = "Fx"
-	_add_world_node(fx)
+	if not is_dedicated_server:
+		var sfx := SFX_SCRIPT.new()
+		sfx.name = "Sfx"
+		_add_world_node(sfx)
+		var fx: Node3D = load("res://fx.gd").new()
+		fx.name = "Fx"
+		_add_world_node(fx)
 
 	players = Node3D.new()
 	players.name = "Players"
@@ -970,10 +1030,36 @@ func _start_world() -> void:
 	ball.name = "Ball"
 	_add_world_node(ball)
 
-	_build_hud()
+	if not is_dedicated_server:
+		_build_hud()
 	lobby = LOBBY_SCRIPT.new()
 	lobby.name = "Lobby"
 	_add_world_node(lobby)
+
+
+func _start_dedicated_server() -> void:
+	var port := 10000
+	var port_text := OS.get_environment("PORT")
+	if not port_text.is_empty():
+		if not port_text.is_valid_int():
+			push_error("PORT must be an integer between 1 and 65535.")
+			get_tree().quit(1)
+			return
+		port = int(port_text)
+	if port < 1 or port > 65535:
+		push_error("PORT must be an integer between 1 and 65535.")
+		get_tree().quit(1)
+		return
+
+	var err := Network.create_websocket_server(port, "0.0.0.0")
+	if err != OK:
+		push_error("Could not start the WebSocket server on port %d (error %d)." % [port, err])
+		get_tree().quit(1)
+		return
+
+	hud_info = "HOSTING - WebSocket"
+	_start_world()
+	lobby.host_opened()
 
 
 func _stop_world() -> void:
@@ -986,6 +1072,7 @@ func _stop_world() -> void:
 	cloud_layer = null
 	hud = null
 	info_panel = null
+	controls_header = null
 	score_blue_label = null
 	score_orange_label = null
 	clock_label = null
@@ -997,6 +1084,9 @@ func _stop_world() -> void:
 	hud_root = null
 	world_built = false
 	scenery_built = false
+	terrain_clouds.clear()
+	terrain_cloud_ring = null
+	crowd = null
 	menu_cam = null
 	busy = false
 	match_active = false
@@ -1019,17 +1109,103 @@ func _add_player(id: int) -> void:
 		local_player = p
 
 
+const TEAM_SIZE := 4   # players per team, empty spots are filled with AI bots
+const MAX_TEAM_PLAYERS := TEAM_SIZE + 2
+const MAX_BOTS := MAX_TEAM_PLAYERS * 2
+
+
+func balance_bots() -> void:
+	# Host only: every team is filled up to TEAM_SIZE with AI players named bot_<team>_<number>.
+	if not multiplayer.is_server() or players == null or lobby == null or not lobby.started:
+		return
+	var teams := ["blue", "orange"]
+	var humans_by_team := {}
+	var wanted_by_team := {}
+	var base_bot_count := 0
+	for team in teams:
+		var humans: int = lobby.teams.values().count(team)
+		var wanted := maxi(0, TEAM_SIZE - humans)
+		humans_by_team[team] = humans
+		wanted_by_team[team] = wanted
+		base_bot_count += wanted
+
+	var human_count: int = humans_by_team["blue"] + humans_by_team["orange"]
+	var adjusted_bot_count := clampi(base_bot_count + bot_adjustment, 0, MAX_BOTS - human_count)
+	var adjustment_left := adjusted_bot_count - base_bot_count
+	while adjustment_left > 0:
+		var selected_team := ""
+		for team in teams:
+			if humans_by_team[team] + wanted_by_team[team] >= MAX_TEAM_PLAYERS:
+				continue
+			if selected_team == "" or humans_by_team[team] + wanted_by_team[team] < humans_by_team[selected_team] + wanted_by_team[selected_team]:
+				selected_team = team
+		if selected_team == "":
+			break
+		wanted_by_team[selected_team] += 1
+		adjustment_left -= 1
+	while adjustment_left < 0:
+		var selected_team := ""
+		for team in teams:
+			if wanted_by_team[team] > 0 and (selected_team == "" or humans_by_team[team] + wanted_by_team[team] > humans_by_team[selected_team] + wanted_by_team[selected_team]):
+				selected_team = team
+		if selected_team == "":
+			break
+		wanted_by_team[selected_team] -= 1
+		adjustment_left += 1
+
+	for team in teams:
+		var wanted: int = wanted_by_team[team]
+		var bots: Array = []
+		for p in players.get_children():
+			if str(p.name).begins_with("bot_%s_" % team) and not p.is_queued_for_deletion():
+				bots.append(p)
+		while bots.size() > wanted:
+			var extra: Node = bots.pop_back()
+			extra.queue_free()
+		var number := 1
+		while bots.size() < wanted:
+			var bot_name := "bot_%s_%d" % [team, number]
+			number += 1
+			if players.has_node(bot_name):
+				continue
+			var bot := PLAYER_SCENE.instantiate()
+			bot.name = bot_name
+			players.add_child(bot, true)
+			bots.append(bot)
+
+
+func _adjust_bots(amount: int) -> void:
+	if not multiplayer.is_server() or not match_active or match_over or players == null or lobby == null or not lobby.started:
+		return
+	var current_bot_count := 0
+	for player in players.get_children():
+		if str(player.name).begins_with("bot_") and not player.is_queued_for_deletion():
+			current_bot_count += 1
+	var human_count: int = lobby.teams.values().count("blue") + lobby.teams.values().count("orange")
+	if amount > 0 and current_bot_count >= MAX_BOTS - human_count:
+		return
+	if amount < 0 and current_bot_count == 0:
+		return
+	bot_adjustment += amount
+	balance_bots()
+
+
 func _build_scenery() -> void:
 	# The arena (sky, pitch, island, barriers, clouds). It is built once, behind the
 	# menu, and reused when the match starts.
 	if scenery_built:
 		return
 	scenery_built = true
+	if is_dedicated_server:
+		_build_pitch()
+		return
 	_build_environment()
 	_build_pitch()
 	_build_island()
 	_build_barriers()
 	_build_cloud_layer()
+	_build_terrain_clouds()
+	_build_crowd()
 	menu_cam = Camera3D.new()
 	menu_cam.fov = 50.0
 	_add_world_node(menu_cam)
@@ -1133,6 +1309,134 @@ func _build_cloud_layer() -> void:
 		cloud_layer.add_child(cloud)
 		cloud.set_meta("base_pos", cloud.position)
 		cloud_items.append(cloud)
+
+
+# ---------------------------------------------------------------- clouds around the terrain
+
+func _box_distance(p: Vector3, center: Vector3, half: Vector3) -> float:
+	# Signed distance from a point to an axis-aligned box (negative = inside).
+	var q := (p - center).abs() - half
+	var outside := Vector3(maxf(q.x, 0.0), maxf(q.y, 0.0), maxf(q.z, 0.0)).length()
+	return outside + minf(maxf(q.x, maxf(q.y, q.z)), 0.0)
+
+
+func _terrain_distance(p: Vector3) -> float:
+	# Generous distance from a point to everything solid: the island, pitch walls,
+	# goals and ready room (one big box, y from -34 to 22) plus the floating rocks.
+	# Positive = outside the terrain.
+	var island_half := Vector3(PITCH_W / 2.0 + 15.0, 28.0, PITCH_L / 2.0 + 10.0)
+	var d := _box_distance(p, Vector3(0.0, -6.0, 0.0), island_half)
+	for f in ISLETS:
+		var rock_center: Vector3 = f[0] + Vector3(0.0, -float(f[3]) * 0.5, 0.0)
+		var rock_radius := Vector2(maxf(float(f[1]), float(f[2])) * 1.1, float(f[3]) * 0.5).length()
+		d = minf(d, p.distance_to(rock_center) - rock_radius)
+	return d
+
+
+func _terrain_orbit_is_clear(radius: float, y: float, bound: float) -> bool:
+	# True when a cloud with this bounding radius can circle the whole terrain at this
+	# radius and height without ever coming near it.
+	for i in range(120):
+		var a := TAU * float(i) / 120.0
+		var p := Vector3(cos(a) * radius, y, sin(a) * radius)
+		if _terrain_distance(p) < bound + TERRAIN_CLOUD_GAP:
+			return false
+	return true
+
+
+func _build_terrain_clouds() -> void:
+	# Cloud banks that slowly circle the island at pitch height and below it. A cloud is
+	# only placed where its whole orbit stays clear of the island, the floating rocks and
+	# the ready room, and no two clouds overlap, so nothing ever clips through the terrain.
+	terrain_cloud_ring = Node3D.new()
+	terrain_cloud_ring.name = "TerrainClouds"
+	_add_world_node(terrain_cloud_ring)
+	terrain_clouds.clear()
+
+	var lit_material := StandardMaterial3D.new()
+	lit_material.albedo_color = Color(1.0, 0.78, 0.72)
+	lit_material.emission_enabled = true
+	lit_material.emission = Color(0.9, 0.45, 0.42)
+	lit_material.emission_energy_multiplier = 0.4
+	lit_material.disable_fog = true
+	lit_material.roughness = 0.94
+	var shade_material := StandardMaterial3D.new()   # the banks below the island sit in shade
+	shade_material.albedo_color = Color(0.74, 0.5, 0.64)
+	shade_material.emission_enabled = true
+	shade_material.emission = Color(0.55, 0.28, 0.42)
+	shade_material.emission_energy_multiplier = 0.3
+	shade_material.disable_fog = true
+	shade_material.roughness = 0.96
+	var puff_mesh := SphereMesh.new()
+	puff_mesh.radius = 1.0
+	puff_mesh.height = 2.0
+	puff_mesh.radial_segments = 14
+	puff_mesh.rings = 8
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 55117
+	var placed: Array[Vector4] = []   # x, y, z = centre, w = bounding radius
+	var tries := 0
+	while terrain_clouds.size() < TERRAIN_CLOUD_COUNT and tries < 800:
+		tries += 1
+		var width := rng.randf_range(16.0, 34.0)
+		var height := width * rng.randf_range(0.26, 0.38)
+		var depth := width * rng.randf_range(0.5, 0.65)
+		var bound := width * 0.75   # radius of a sphere that wraps the whole cloud
+		var orbit := rng.randf_range(55.0, 120.0)
+		var y := rng.randf_range(-26.0, 12.0)
+		var angle := rng.randf() * TAU
+		if not _terrain_orbit_is_clear(orbit, y, bound):
+			continue
+		var centre := Vector3(cos(angle) * orbit, y, sin(angle) * orbit)
+		var crowded := false
+		for other in placed:
+			if centre.distance_to(Vector3(other.x, other.y, other.z)) < (bound + other.w) * 0.8:
+				crowded = true
+				break
+		if crowded:
+			continue
+		placed.append(Vector4(centre.x, centre.y, centre.z, bound))
+
+		var puff_count := 7
+		var formation := MultiMesh.new()
+		formation.transform_format = MultiMesh.TRANSFORM_3D
+		formation.mesh = puff_mesh
+		formation.instance_count = puff_count
+		for i in range(puff_count):
+			var t := float(i) / float(puff_count - 1)
+			var arch := 1.0 - absf(t - 0.5) * 2.0   # biggest puffs in the middle
+			var r := lerpf(0.55, 1.0, arch) * rng.randf_range(0.9, 1.1)
+			var puff_size := Vector3(width * 0.21 * r, height * 0.5 * r, depth * 0.3 * r)
+			var puff_pos := Vector3(
+				(t - 0.5) * width * 0.9 + rng.randf_range(-0.04, 0.04) * width,
+				puff_size.y * 0.35 + height * 0.18 * arch,
+				rng.randf_range(-0.18, 0.18) * depth)
+			formation.set_instance_transform(i, Transform3D(Basis.from_scale(puff_size), puff_pos))
+		formation.custom_aabb = AABB(Vector3(-width * 0.8, -height * 0.6, -depth * 0.7), Vector3(width * 1.6, height * 1.7, depth * 1.4))
+
+		var cloud := MultiMeshInstance3D.new()
+		cloud.multimesh = formation
+		cloud.material_override = lit_material if y > -10.0 else shade_material
+		cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		cloud.position = centre
+		cloud.rotation.y = -(angle + PI / 2.0) + rng.randf_range(-0.35, 0.35)   # long side follows the orbit
+		cloud.set_meta("base_y", y)
+		cloud.set_meta("phase", rng.randf() * TAU)
+		terrain_cloud_ring.add_child(cloud)
+		terrain_clouds.append(cloud)
+
+
+func _update_terrain_clouds(delta: float) -> void:
+	# The whole ring turns together (so clouds never run into each other) and every
+	# cloud bobs a little. The bob is far smaller than TERRAIN_CLOUD_GAP.
+	if terrain_clouds.is_empty() or not is_instance_valid(terrain_cloud_ring):
+		return
+	terrain_cloud_time += delta
+	terrain_cloud_ring.rotation.y += delta * TERRAIN_CLOUD_SPEED
+	for cloud in terrain_clouds:
+		if is_instance_valid(cloud):
+			cloud.position.y = float(cloud.get_meta("base_y")) + sin(terrain_cloud_time * 0.25 + float(cloud.get_meta("phase"))) * 1.2
 
 
 func _build_grass_blades() -> void:
@@ -1269,25 +1573,33 @@ func _build_pitch() -> void:
 
 	# A simple collision floor with a separate shaded grass surface.
 	_add_box(Vector3(0, -0.5, 0), Vector3(PITCH_W, 1.0, PITCH_L), grass, false, true)
-	var grass_surface := MeshInstance3D.new()
-	grass_surface.name = "GrassSurface"
-	var grass_plane := PlaneMesh.new()
-	grass_plane.size = Vector2(PITCH_W, PITCH_L)
-	grass_surface.mesh = grass_plane
-	grass_surface.position.y = 0.008
-	var grass_material := ShaderMaterial.new()
-	grass_material.shader = load("res://grass.gdshader") as Shader
-	grass_surface.material_override = grass_material
-	_add_world_node(grass_surface)
-	_build_grass_blades()
-	_add_pitch_markings(hw, hl)
+	if not is_dedicated_server:
+		var grass_surface := MeshInstance3D.new()
+		grass_surface.name = "GrassSurface"
+		var grass_plane := PlaneMesh.new()
+		grass_plane.size = Vector2(PITCH_W, PITCH_L)
+		grass_surface.mesh = grass_plane
+		grass_surface.position.y = 0.008
+		var grass_material := ShaderMaterial.new()
+		grass_material.shader = load("res://grass.gdshader") as Shader
+		grass_surface.material_override = grass_material
+		_add_world_node(grass_surface)
+		_build_grass_blades()
+		_add_pitch_markings(hw, hl)
 
 	# invisible walls around the pitch
 	# Leave a goal opening, then close it with a deep, tall net pocket so the ball
 	# cannot roll out of the playable field after a shot.
-	for end_z in [-hl - 0.5, hl + 0.5]:
-		_add_box(Vector3(-hw / 2.0 - 2.0, wall_h / 2.0, end_z), Vector3(hw - 3.0, wall_h, 1.5), white, false, true)
-		_add_box(Vector3(hw / 2.0 + 2.0, wall_h / 2.0, end_z), Vector3(hw - 3.0, wall_h, 1.5), white, false, true)
+	# End walls start exactly at the goal posts, so the ball hits a post, the bar or a wall,
+	# never an invisible gap. Above the goal opening a wall keeps the ball in play too.
+	var wall_x0 := GOAL_HALF + GOAL_R
+	var wall_w := hw + 1.25 - wall_x0
+	for end_sign in [-1.0, 1.0]:
+		var end_z: float = end_sign * (hl + GOAL_R + 0.75)
+		for side in [-1.0, 1.0]:
+			_add_box(Vector3(side * (wall_x0 + wall_w / 2.0), wall_h / 2.0, end_z), Vector3(wall_w, wall_h, 1.5), white, false, true)
+		var over_h := wall_h - (GOAL_H + GOAL_R)
+		_add_box(Vector3(0, GOAL_H + GOAL_R + over_h / 2.0, end_z), Vector3(wall_x0 * 2.0, over_h, 1.5), white, false, true)
 	_add_box(Vector3(-hw - 0.5, wall_h / 2.0, 0), Vector3(1.5, wall_h, PITCH_L + 2.0), white, false, true)
 	var portal_gap_width := 2.2
 	var side_wall_length := PITCH_L + 2.0
@@ -1298,10 +1610,10 @@ func _build_pitch() -> void:
 	_add_box(Vector3(side_wall_x, wall_h / 2.0, side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
 	_add_box(Vector3(side_wall_x, (2.6 + wall_h) / 2.0, 0), Vector3(1.5, wall_h - 2.6, portal_gap_width), white, false, true)
 
-	_add_goal(-hl + 0.5)
-	_add_goal(hl - 0.5)
-	_add_goal_sensor(-1, -hl - 2.7)
-	_add_goal_sensor(1, hl + 2.7)
+	_add_goal(-1)
+	_add_goal(1)
+	_add_goal_sensor(-1)
+	_add_goal_sensor(1)
 
 
 func _add_pitch_markings(hw: float, hl: float) -> void:
@@ -1402,17 +1714,148 @@ func _add_pitch_arc(center: Vector3, radius: float, start_angle: float, end_angl
 	_add_world_node(arc)
 
 
-func _add_goal(z: float) -> void:
-	var white := Color(1, 1, 1)
-	var half_gap := 4.0
-	_add_box(Vector3(-half_gap, 1.25, z), Vector3(0.3, 2.5, 0.3), white, true, true)
-	_add_box(Vector3(half_gap, 1.25, z), Vector3(0.3, 2.5, 0.3), white, true, true)
-	_add_box(Vector3(0, 2.5, z), Vector3(half_gap * 2.0 + 0.3, 0.3, 0.3), white, true, true)
-	# Back and side net boundaries keep a scored ball from escaping the pitch.
-	var back_z := z + (-4.0 if z < 0.0 else 4.0)
-	_add_box(Vector3(0, 6.0, back_z), Vector3(8.0, 12.0, 0.5), white, false, true)
-	_add_box(Vector3(-4.0, 6.0, (z + back_z) / 2.0), Vector3(0.5, 12.0, 4.0), white, false, true)
-	_add_box(Vector3(4.0, 6.0, (z + back_z) / 2.0), Vector3(0.5, 12.0, 4.0), white, false, true)
+func _net_material() -> ShaderMaterial:
+	if _goal_net_mat == null:
+		_goal_net_mat = ShaderMaterial.new()
+		_goal_net_mat.shader = load("res://goal_net.gdshader") as Shader
+	return _goal_net_mat
+
+
+# One goal at the +Z (end_sign 1) or -Z (end_sign -1) end of the pitch. Everything you see
+# (posts, bar, net) has a collision shape with exactly the same size and position.
+func _add_goal(end_sign: int) -> void:
+	var s := float(end_sign)
+	var line_z := s * PITCH_L / 2.0
+	var inner_x := GOAL_HALF - GOAL_R     # the net hangs from the inner side of the posts
+	var frame_h := GOAL_H + GOAL_R
+	var front_h := GOAL_H - GOAL_R        # roof height right behind the crossbar
+	var metal: Material
+	var net: Material
+	if not is_dedicated_server:
+		var metal_material := StandardMaterial3D.new()
+		metal_material.albedo_color = Color(0.97, 0.97, 0.97)
+		metal_material.metallic = 0.3
+		metal_material.roughness = 0.35
+		metal = metal_material
+		net = _net_material()
+
+	# posts and crossbar
+	for x in [-GOAL_HALF, GOAL_HALF]:
+		_add_goal_pipe(Vector3(x, frame_h / 2.0, line_z), frame_h, false, "post", metal)
+	_add_goal_pipe(Vector3(0, GOAL_H, line_z), GOAL_HALF * 2.0, true, "bar", metal)
+
+	# back net (its collision starts exactly at the visible net and goes outwards)
+	var back_z := line_z + s * GOAL_DEPTH
+	if not is_dedicated_server:
+		_add_net_panel(Vector3(0, GOAL_BACK_H / 2.0, back_z), Vector3(inner_x * 2.0, GOAL_BACK_H, 0.02), Basis.IDENTITY, net)
+	_add_box(Vector3(0, (GOAL_BACK_H + 0.15) / 2.0, back_z + s * 0.25), Vector3(inner_x * 2.0 + 1.0, GOAL_BACK_H + 0.15, 0.5), Color.WHITE, false, true)
+
+	# ground inside the net, so a slow ball does not roll off the pitch into nothing
+	_add_box(Vector3(0, -0.5, line_z + s * (GOAL_DEPTH + 0.5) / 2.0), Vector3(inner_x * 2.0 + 1.0, 1.0, GOAL_DEPTH + 0.5), Color.WHITE, false, true)
+
+	# roof: slopes down from the crossbar to the back, so a ball that lands on it rolls off
+	var slope := (front_h - GOAL_BACK_H) / GOAL_DEPTH
+	var angle := atan(slope)
+	var roof_basis := Basis(Vector3.RIGHT, s * angle)
+	var roof_mid := Vector3(0, front_h - slope * GOAL_DEPTH / 2.0, line_z + s * GOAL_DEPTH / 2.0)
+	if not is_dedicated_server:
+		_add_net_panel(roof_mid, Vector3(inner_x * 2.0, 0.02, GOAL_DEPTH / cos(angle)), roof_basis, net)
+	var slab_mid := Vector3(0, front_h - slope * (GOAL_DEPTH + 0.5) / 2.0, line_z + s * (GOAL_DEPTH + 0.5) / 2.0)
+	_add_goal_slab(slab_mid + (roof_basis * Vector3.UP) * 0.075, Vector3(inner_x * 2.0 + 1.0, 0.15, (GOAL_DEPTH + 0.5) / cos(angle)), roof_basis)
+
+	# side nets
+	_add_net_side(-inner_x, line_z, s, -1.0, net)
+	_add_net_side(inner_x, line_z, s, 1.0, net)
+
+
+func _add_goal_pipe(center: Vector3, length: float, horizontal: bool, kind: String, material: Material) -> void:
+	var body := StaticBody3D.new()
+	body.position = center
+	if horizontal:
+		body.rotation.z = PI / 2.0
+	body.add_to_group("goal_frame")   # the ball listens for this to play the post / bar sound
+	body.set_meta("frame", kind)
+	var shape := CollisionShape3D.new()
+	var cyl := CylinderShape3D.new()
+	cyl.radius = GOAL_R
+	cyl.height = length
+	shape.shape = cyl
+	body.add_child(shape)
+	if not is_dedicated_server:
+		var mi := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = GOAL_R
+		cm.bottom_radius = GOAL_R
+		cm.height = length
+		cm.radial_segments = 16
+		mi.mesh = cm
+		mi.material_override = material
+		body.add_child(mi)
+	_add_world_node(body)
+
+
+func _add_net_panel(center: Vector3, size: Vector3, basis: Basis, material: Material) -> void:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.material_override = material
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.transform = Transform3D(basis, center)
+	_add_world_node(mi)
+
+
+func _add_goal_slab(center: Vector3, size: Vector3, basis: Basis) -> void:
+	var body := StaticBody3D.new()
+	body.transform = Transform3D(basis, center)
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	shape.shape = box
+	body.add_child(shape)
+	_add_world_node(body)
+
+
+# Side net: a trapezoid (tall at the front, low at the back). The collision is the same
+# trapezoid, thickened outwards, so the ball touches exactly what you see.
+func _add_net_side(x: float, line_z: float, s: float, side: float, material: Material) -> void:
+	var front_h := GOAL_H - GOAL_R
+	var slope := (front_h - GOAL_BACK_H) / GOAL_DEPTH
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([
+		Vector3(0, 0, 0), Vector3(0, 0, s * GOAL_DEPTH),
+		Vector3(0, GOAL_BACK_H, s * GOAL_DEPTH), Vector3(0, front_h, 0)])
+	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.RIGHT, Vector3.RIGHT, Vector3.RIGHT, Vector3.RIGHT])
+	arrays[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2, 0, 2, 3])
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	if not is_dedicated_server:
+		var mi := MeshInstance3D.new()
+		mi.mesh = mesh
+		mi.material_override = material
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.position = Vector3(x, 0, line_z)
+		_add_world_node(mi)
+
+	var z0 := s * GOAL_R                      # starts right behind the post, no step
+	var z1 := s * (GOAL_DEPTH + 0.5)
+	var h0 := front_h - slope * GOAL_R
+	var h1 := front_h - slope * (GOAL_DEPTH + 0.5)
+	var pts := PackedVector3Array()
+	for px in [0.0, side * 0.5]:
+		pts.append(Vector3(px, 0, z0))
+		pts.append(Vector3(px, 0, z1))
+		pts.append(Vector3(px, h1, z1))
+		pts.append(Vector3(px, h0, z0))
+	var convex := ConvexPolygonShape3D.new()
+	convex.points = pts
+	var shape := CollisionShape3D.new()
+	shape.shape = convex
+	var body := StaticBody3D.new()
+	body.position = Vector3(x, 0, line_z)
+	body.add_child(shape)
+	_add_world_node(body)
 
 
 func _build_barriers() -> void:
@@ -1452,15 +1895,20 @@ func _disable_scene_collisions(node: Node) -> void:
 		_disable_scene_collisions(child)
 
 
-func _add_goal_sensor(end_sign: int, z: float) -> void:
+func _add_goal_sensor(end_sign: int) -> void:
+	# Counts a goal when the whole ball is over the line, between the posts and under the bar.
+	var s := float(end_sign)
+	var z0 := PITCH_L / 2.0 + 0.62
+	var z1 := PITCH_L / 2.0 + GOAL_DEPTH - 0.1
+	var sensor_h := GOAL_H - GOAL_R - 0.1
 	var sensor := Area3D.new()
 	sensor.name = "GoalSensorHome" if end_sign < 0 else "GoalSensorAway"
-	sensor.position = Vector3(0, 1.5, z)
+	sensor.position = Vector3(0, sensor_h / 2.0, s * (z0 + z1) / 2.0)
 	sensor.collision_layer = 0
 	sensor.collision_mask = 4
 	var shape := CollisionShape3D.new()
 	var box := BoxShape3D.new()
-	box.size = Vector3(7.5, 3.0, 2.0)
+	box.size = Vector3((GOAL_HALF - GOAL_R) * 2.0 - 0.2, sensor_h, z1 - z0)
 	shape.shape = box
 	sensor.add_child(shape)
 	sensor.body_entered.connect(_on_goal_body_entered.bind(end_sign))
@@ -1493,15 +1941,33 @@ func _on_goal_body_entered(body: Node3D, end_sign: int) -> void:
 
 @rpc("authority", "call_local", "reliable")
 func _set_score(blue: int, orange: int, announcement: String) -> void:
+	var blue_scored := blue > blue_score
+	var orange_scored := orange > orange_score
 	blue_score = blue
 	orange_score = orange
+	if blue_scored:
+		_pop_label(score_blue_label)
+	if orange_scored:
+		_pop_label(score_orange_label)
 	var fx := get_node_or_null("Fx")
 	if fx != null:
 		fx.goal(announcement.contains("BLUE"))
 	_play_announcement(announcement)
 
 
+func _pop_label(label: Label) -> void:
+	# Quick "bump" so a changed score catches the eye.
+	if label == null or not is_instance_valid(label):
+		return
+	label.pivot_offset = label.size * 0.5
+	label.scale = Vector2(1.45, 1.45)
+	var tw := create_tween()
+	tw.tween_property(label, "scale", Vector2.ONE, 0.4).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
 func _play_announcement(message: String) -> void:
+	if is_instance_valid(crowd) and (message.begins_with("GOAL") or message.contains("WINS")):
+		crowd.call("cheer")
 	var sfx := get_node_or_null("Sfx")
 	if sfx != null:
 		sfx.play("goal" if message.begins_with("GOAL") else "whistle")
@@ -1510,6 +1976,12 @@ func _play_announcement(message: String) -> void:
 	if announcement_tween != null and announcement_tween.is_running():
 		announcement_tween.kill()
 	goal_banner.text = message
+	var banner_color := Color(1.0, 0.88, 0.25)
+	if message.contains("BLUE"):
+		banner_color = UI_BLUE.lightened(0.3)
+	elif message.contains("ORANGE"):
+		banner_color = UI_ORANGE.lightened(0.15)
+	goal_banner.add_theme_color_override("font_color", banner_color)
 	goal_banner.show()
 	goal_banner.modulate.a = 0.0
 	goal_banner.scale = Vector2(0.72, 0.72)

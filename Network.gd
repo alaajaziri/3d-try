@@ -1,5 +1,5 @@
 extends Node
-# Autoload "Network": creates / closes the ENet connection.
+# Autoload "Network": creates / closes multiplayer connections.
 # In Godot 4 the multiplayer signals live on `multiplayer`, not on get_tree().
 
 const DEFAULT_PORT := 28960
@@ -17,18 +17,38 @@ func create_server(port: int = DEFAULT_PORT) -> int:
 	return err
 
 
-func join_server(ip: String = "", port: int = DEFAULT_PORT) -> int:
-	if ip == "":
-		ip = ip_address
-	var peer := ENetMultiplayerPeer.new()
-	var err := peer.create_client(ip, port)
+func create_websocket_server(port: int, bind_address: String = "*") -> int:
+	var peer := WebSocketMultiplayerPeer.new()
+	var err := peer.create_server(port, bind_address)
 	if err == OK:
 		multiplayer.multiplayer_peer = peer
 	return err
 
 
+func join_server(ip: String = "", port: int = DEFAULT_PORT) -> int:
+	if ip == "":
+		ip = ip_address
+	var peer: MultiplayerPeer
+	var err: int
+	if is_websocket_address(ip):
+		var websocket_peer := WebSocketMultiplayerPeer.new()
+		err = websocket_peer.create_client(ip)
+		peer = websocket_peer
+	else:
+		var enet_peer := ENetMultiplayerPeer.new()
+		err = enet_peer.create_client(ip, port)
+		peer = enet_peer
+	if err == OK:
+		multiplayer.multiplayer_peer = peer
+	return err
+
+
+func is_websocket_address(address: String) -> bool:
+	return address.begins_with("ws://") or address.begins_with("wss://")
+
+
 func leave() -> void:
-	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer or multiplayer.multiplayer_peer is WebSocketMultiplayerPeer:
 		multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = null
 

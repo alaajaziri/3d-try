@@ -4,9 +4,10 @@ extends RigidBody3D
 
 const START_POS := Vector3(0, 1, 0)
 const SERVER_KICK_RANGE := 4.5  # a bit bigger than the client check, to allow for lag
-const MAX_SPEED := 28.0
+const MAX_SPEED := 34.0
 const RADIUS := 0.32
 const PLAYER_RADIUS := 0.4
+const BODY_TOUCH_RANGE := PLAYER_RADIUS + RADIUS + 0.08
 const ROLL_FRICTION := 2.2  # how fast a rolling ball slows down on the grass (m/s^2)
 const CURVE_STRENGTH := 1.0  # how hard the ball bends (radians per second)
 const CURVE_FADE := 0.7      # how fast the spin wears off
@@ -21,14 +22,22 @@ var _steer_owner := 0        # peer id allowed to steer, 0 = nobody
 var _steer_left := 0.0
 var _turn_left := 0.0
 var _lift_left := 0.0
-const DRIBBLE_RANGE := 1.7     # how close the ball must be, in front of you
+const DRIBBLE_RANGE := BODY_TOUCH_RANGE # possession starts only at player-ball contact
 const DRIBBLE_DISTANCE := 0.95 # where the ball sits ahead of your feet
 const DRIBBLE_GRIP := 8.0      # higher = stickier
 const KEEP_RANGE := 2.4        # once it's yours, how far it can drift before you lose it
 var _dribbler := ""            # player currently keeping the ball
 var _no_dribble := 0.0         # pause after a kick or tackle so the ball can leave
-const SPRINT_TOUCH := 17.5     # speed of the push ahead when you sprint with the ball
-var _knocked := {}             # players who must stop sprinting before controlling again
+const SPRINT_MIN := 11.0       # running faster than this counts as sprinting
+const SPRINT_REACH := 1.25     # the ball must be this close (in front) to get a sprint touch
+const SPRINT_PUSH := 4.0       # a touch is only this much faster than the runner, so you can catch up
+const SPRINT_GAP := 1.0        # minimum time between sprint touches
+var _sprint_touch_cd := 0.0    # ball-wide cooldown prevents chained sprint pushes from different players
+const LIFT_SPEED := 6.2        # straight-up speed of the pop-up (middle click), always the same
+const LIFT_RANGE := 2.6
+var _lift_cd := 0.0
+var _lob_air := false          # a lob is in the air: it loses speed on the first bounce
+var _frame_cooldown := 0.0     # so a post doesn't ring twice in one touch
 var _player_pos := {}
 var _player_vel := {}
 
@@ -45,6 +54,32 @@ func _ready() -> void:
 	shape.shape = sphere
 	add_child(shape)
 
+	if DisplayServer.get_name() != "headless":
+		_build_visuals()
+
+	var phys := PhysicsMaterial.new()
+	phys.bounce = 0.55
+	phys.friction = 0.6
+	physics_material_override = phys
+	mass = 0.45
+	linear_damp = 0.08
+	angular_damp = 0.5
+	continuous_cd = true
+	# the server listens for the ball touching the goal frame (post / crossbar sounds)
+	contact_monitor = true
+	max_contacts_reported = 4
+	body_entered.connect(_on_body_entered)
+	# layer 3 = ball; collide with layer 1 (world) and layer 2 (player bodies)
+	collision_layer = 4
+	collision_mask = 3
+
+	position = START_POS
+	if not multiplayer.is_server():
+		freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+		freeze = true
+
+
+func _build_visuals() -> void:
 	var mesh := MeshInstance3D.new()
 	var sphere_mesh := SphereMesh.new()
 	sphere_mesh.radius = RADIUS
@@ -55,7 +90,6 @@ func _ready() -> void:
 	mesh.material_override = white
 	add_child(mesh)
 
-	# dark patches so you can see the ball spin
 	var dark := StandardMaterial3D.new()
 	dark.albedo_color = Color(0.1, 0.1, 0.1)
 	for d in [Vector3.UP, Vector3.DOWN, Vector3.LEFT, Vector3.RIGHT, Vector3.FORWARD, Vector3.BACK]:
@@ -68,28 +102,13 @@ func _ready() -> void:
 		patch.position = d * RADIUS * 0.8
 		mesh.add_child(patch)
 
-	var phys := PhysicsMaterial.new()
-	phys.bounce = 0.55
-	phys.friction = 0.6
-	physics_material_override = phys
-	mass = 0.45
-	linear_damp = 0.08
-	angular_damp = 0.5
-	continuous_cd = true
-	# layer 3 = ball, it only collides with layer 1 (floor, walls, goal posts)
-	collision_layer = 4
-	collision_mask = 1
-
-	position = START_POS
-	if not multiplayer.is_server():
-		freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
-		freeze = true
-
 
 func _physics_process(_delta: float) -> void:
 	if multiplayer.is_server():
 		_roll_and_touch(_delta)
 		_sound_cooldown -= _delta
+		_frame_cooldown -= _delta
+		_lift_cd -= _delta
 		var impact := (linear_velocity - _last_vel).length()
 		if impact > 3.5 and _sound_cooldown <= 0.0:
 			_sound_cooldown = 0.15
@@ -105,6 +124,7 @@ func _physics_process(_delta: float) -> void:
 
 
 func _roll_and_touch(delta: float) -> void:
+	_sprint_touch_cd = maxf(_sprint_touch_cd - delta, 0.0)
 	var v := linear_velocity
 	if _steer_owner != 0:
 		_steer_left -= delta
@@ -124,6 +144,12 @@ func _roll_and_touch(delta: float) -> void:
 		var flat := Vector3(v.x, 0.0, v.z).move_toward(Vector3.ZERO, ROLL_FRICTION * delta)
 		v.x = flat.x
 		v.z = flat.z
+	# a lob lands: it loses most of its pace on the first bounce, so you can run onto it
+	if _lob_air and global_position.y < RADIUS + 0.15 and _last_vel.y < -2.0 and v.y > 0.0:
+		v.x *= 0.62
+		v.z *= 0.62
+		v.y *= 0.7
+		_lob_air = false
 	# players push the ball with their body, which is what makes dribbling work
 	var players := get_node_or_null("../Players")
 	if players != null:
@@ -136,19 +162,17 @@ func _roll_and_touch(delta: float) -> void:
 			pv = pv.lerp(measured.limit_length(20.0), 0.35)
 			_player_pos[p.name] = pos
 			_player_vel[p.name] = pv
-			if pv.length() < 10.0:
-				_knocked.erase(p.name)  # stopped sprinting, can control again
 			var off := global_position - pos
 			var height := off.y
 			off.y = 0.0
-			var reach := PLAYER_RADIUS + RADIUS + 0.08
+			var reach := BODY_TOUCH_RANGE
 			# your own body doesn't bump the ball you're keeping, so turns don't knock it away
 			var keeping := str(p.name) == _dribbler and pv.length() <= 11.0
 			if not keeping and height > -0.2 and height < 2.0 and off.length() < reach and off.length() > 0.01:
 				var normal := off.normalized()
 				var closing := (pv - v).dot(normal)
 				if closing > 0.0:
-					v += normal * closing * 1.2
+					v += normal * closing * 1.0
 					_spin = 0.0
 					if str(p.name) != str(_steer_owner):
 						_steer_owner = 0  # someone else touched it
@@ -184,24 +208,28 @@ func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 	var pv: Vector3 = _player_vel.get(best.name, Vector3.ZERO)
 	var flat := Vector3(v.x, 0.0, v.z)
 	var facing := -best.global_transform.basis.z
-	# sprinting: one push ahead, then no control until the player slows down
-	if _knocked.has(best.name):
-		return v
-	if pv.length() > 11.0:
-		if flat.length() > 17.0:
-			return v  # a hard shot, too fast to touch
-		_knocked[best.name] = true
+	# sprinting: loose touches. Only when the ball is really at your feet, only a bit faster
+	# than you run, and never twice in a row, so you can always run onto it again.
+	if pv.length() > SPRINT_MIN:
 		_dribbler = ""
+		if _sprint_touch_cd > 0.0 or best_dist > SPRINT_REACH:
+			return v
+		if (flat - pv).length() > 14.0:
+			return v  # a hard shot, too fast to touch
+		var run_dir := pv.normalized()
+		var touch_speed := minf(pv.length() + SPRINT_PUSH, 19.0)
+		_sprint_touch_cd = SPRINT_GAP
 		_spin = 0.0
 		_steer_owner = 0
 		sleeping = false
-		angular_velocity = Vector3.UP.cross(facing) * SPRINT_TOUCH / RADIUS  # rolling
-		return Vector3(facing.x * SPRINT_TOUCH, v.y, facing.z * SPRINT_TOUCH)
+		angular_velocity = Vector3.UP.cross(run_dir) * touch_speed / RADIUS  # rolling
+		return Vector3(run_dir.x * touch_speed, v.y, run_dir.z * touch_speed)
 	# too fast to trap (a pass or shot); the current dribbler gets more slack
-	if (flat - pv).length() > (14.0 if str(best.name) == _dribbler else 8.0):
+	if (flat - pv).length() > (16.0 if str(best.name) == _dribbler else 10.0):
 		_dribbler = ""
 		return v
 	_dribbler = str(best.name)
+	_lob_air = false
 	var target := best.global_position + facing * DRIBBLE_DISTANCE
 	var pull := target - global_position
 	pull.y = 0.0
@@ -266,24 +294,47 @@ func request_kick(direction: Vector3, power: float, curve: float = 0.0) -> void:
 	if sender == 0:
 		sender = 1  # the host kicked locally
 	var player := get_node_or_null("../Players/%d" % sender) as Node3D
+	_apply_kick(player, sender, direction, power, curve)
+
+
+# host only: an AI player kicks the ball (same physics as a human kick, but nobody steers it)
+func bot_kick(player: Node3D, direction: Vector3, power: float, curve: float = 0.0) -> void:
+	if multiplayer.is_server():
+		_apply_kick(player, 0, direction, power, curve)
+
+
+func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, curve: float) -> void:
 	if player == null:
 		return
 	if player.global_position.distance_to(global_position) > SERVER_KICK_RANGE:
 		return
 	if direction.length() < 0.001:
 		return
-	# Add a controlled kick impulse so consecutive touches preserve momentum,
-	# while keeping extreme speeds from making collisions feel unpredictable.
-	linear_velocity = (linear_velocity + direction.normalized() * clampf(power, 0.0, MAX_SPEED)).limit_length(MAX_SPEED)
+	# The shot sets the ball's speed (so every shot is predictable and punchy). A ball coming
+	# at you never weakens the shot, and a running player adds a little extra pace.
+	var dir := direction.normalized()
+	var incoming := linear_velocity
+	var along := incoming.dot(dir)
+	if along < 0.0:
+		incoming -= dir * along
+	var runner: Vector3 = _player_vel.get(player.name, Vector3.ZERO)
+	var pace := clampf(power, 0.0, MAX_SPEED)
+	linear_velocity = (dir * pace + incoming * 0.25 + runner * 0.3).limit_length(MAX_SPEED)
+	sleeping = false
+	var flat_dir := Vector3(dir.x, 0.0, dir.z).normalized()
+	# the ball visibly spins away from the foot, and curls the way you bend it
+	angular_velocity = Vector3.UP.cross(flat_dir) * pace / RADIUS * 0.6 + Vector3.UP * curve * 8.0
 	_spin = clampf(curve, -1.0, 1.0) * CURVE_STRENGTH
+	_lob_air = dir.y > 0.5
 	_last_vel = linear_velocity
 	_no_dribble = 0.45
+	_dribbler = ""
 	_steer_owner = sender
 	_steer_left = STEER_TIME
 	_turn_left = MAX_TURN
 	_lift_left = MAX_LIFT
 	_sound_cooldown = 0.2
-	_play_sound.rpc("kick", clampf(power / 20.0, 0.4, 1.0))
+	_play_sound.rpc("shot" if pace >= 22.0 else "kick", clampf(pace / 26.0, 0.4, 1.0))
 
 
 # kicker -> server: "I am still holding kick and moved the mouse"
@@ -310,14 +361,57 @@ func request_steer(mouse: Vector2) -> void:
 	_last_vel = linear_velocity
 
 
+# any player -> server: "pop the ball straight up" (middle click).
+# The ball always leaves at the same upward speed, and sideways it only moves with you,
+# so it never gets pushed forward and never depends on how fast it was rolling.
 @rpc("any_peer", "call_local", "reliable")
-func request_reset() -> void:
-	if multiplayer.is_server():
-		reset_ball()
+func request_lift() -> void:
+	if not multiplayer.is_server() or _lift_cd > 0.0:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		sender = 1
+	var player := get_node_or_null("../Players/%d" % sender) as Node3D
+	if player == null:
+		return
+	var off := global_position - player.global_position
+	var height := off.y
+	off.y = 0.0
+	if off.length() > LIFT_RANGE or height > 1.2:
+		return
+	var runner: Vector3 = _player_vel.get(player.name, Vector3.ZERO)
+	runner.y = 0.0
+	sleeping = false
+	linear_velocity = Vector3(runner.x * 0.9, LIFT_SPEED, runner.z * 0.9)
+	angular_velocity = Vector3(randf_range(-3.0, 3.0), randf_range(-3.0, 3.0), randf_range(-3.0, 3.0))
+	_no_dribble = 0.6
+	_dribbler = ""
+	_spin = 0.0
+	_steer_owner = 0
+	_lob_air = false
+	_lift_cd = 0.3
+	_last_vel = linear_velocity
+	_sound_cooldown = 0.2
+	_play_sound.rpc("kick", 0.45)
+
+
+# the ball touched the goal frame: ring the post or the crossbar
+func _on_body_entered(body: Node) -> void:
+	if not multiplayer.is_server() or _frame_cooldown > 0.0 or not body.is_in_group("goal_frame"):
+		return
+	var hit := maxf((linear_velocity - _last_vel).length(), _last_vel.length() * 0.6)
+	if hit < 2.5:
+		return
+	_frame_cooldown = 0.12
+	_sound_cooldown = 0.2  # so the plain bounce sound doesn't play on top
+	_play_sound.rpc(str(body.get_meta("frame", "post")), clampf(hit / 16.0, 0.35, 1.0))
 
 
 func reset_ball() -> void:
 	_steer_owner = 0
+	_lob_air = false
+	_dribbler = ""
+	_sprint_touch_cd = 0.0
 	_spin = 0.0
 	_last_vel = Vector3.ZERO
 	_sound_cooldown = 0.3

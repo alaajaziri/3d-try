@@ -1,0 +1,11 @@
+.git
+.godot
+.import
+_patch
+_ui_backup_*/
+*.exe
+*.tmp
+*.max
+*.psd
+*.bak
+*.before-*

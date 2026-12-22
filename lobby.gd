@@ -8,7 +8,14 @@ const ORANGE := Color(0.96, 0.58, 0.28)
 const NEUTRAL := Color(0.56, 0.58, 0.74)
 
 var main: Node
+# On the dedicated (Render) server the match no longer starts by itself when the first
+# player picks a team: the host presses START MATCH. Set to true for the old behaviour.
+const DEDICATED_AUTOSTART := false
+
 var teams := {}       # peer id -> "" / "blue" / "orange"
+var names := {}       # peer id -> display name
+var host_id := 0      # peer id of the host (0 = nobody yet)
+var join_order: Array[int] = []   # oldest first, the next host is taken from here
 var started := false
 
 var layer: CanvasLayer
@@ -83,11 +90,11 @@ func _build_ui() -> void:
 	box.add_child(bottom)
 	balance_button = GLASS.PillButton.new("AUTO BALANCE", "outline", 17)
 	balance_button.custom_minimum_size = Vector2(230, 54)
-	balance_button.pressed.connect(auto_balance)
+	balance_button.pressed.connect(func(): request_balance.rpc_id(1))
 	bottom.add_child(balance_button)
 	start_button = GLASS.PillButton.new("START MATCH", "mint", 19)
 	start_button.custom_minimum_size = Vector2(250, 58)
-	start_button.pressed.connect(start_match)
+	start_button.pressed.connect(func(): request_start.rpc_id(1))
 	bottom.add_child(start_button)
 
 	extra_layer = CanvasLayer.new()
@@ -209,35 +216,53 @@ func _player_chip(text: String, accent: Color, is_me: bool, is_open_slot: bool =
 
 
 func host_opened() -> void:
+	# Pressing HOST GAME: you are peer 1 and the host. On the dedicated server nobody is
+	# the host until the first player connects.
 	teams = {} if main.is_dedicated_server else {1: ""}
+	names = {} if main.is_dedicated_server else {1: Network.player_name}
+	join_order.clear()
+	if not main.is_dedicated_server:
+		join_order.append(1)
+	host_id = 0 if main.is_dedicated_server else 1
 	started = false
 	_push()
 
 
 func add_peer(id: int) -> void:
 	teams[id] = ""
+	if not join_order.has(id):
+		join_order.append(id)
+	if host_id == 0:
+		host_id = id   # first player in becomes the host
 	_push()
 
 
 func remove_peer(id: int) -> void:
 	teams.erase(id)
+	names.erase(id)
+	join_order.erase(id)
+	if host_id == id:
+		host_id = join_order[0] if not join_order.is_empty() else 0   # next oldest player
 	_push()
 	main.balance_bots()
 
 
 func _push() -> void:
 	if multiplayer.is_server():
-		_sync.rpc(teams, started)
+		_sync.rpc(teams, started, names, host_id)
 
 
 @rpc("authority", "call_local", "reliable")
-func _sync(new_teams: Dictionary, is_started: bool) -> void:
+func _sync(new_teams: Dictionary, is_started: bool, new_names: Dictionary, new_host_id: int) -> void:
 	teams = new_teams
 	started = is_started
+	names = new_names
+	host_id = new_host_id
 	refresh()
 	if main.players != null:
 		for p in main.players.get_children():
 			p.apply_team()
+			p.apply_name()
 
 
 func refresh() -> void:
@@ -265,11 +290,11 @@ func refresh() -> void:
 			number += 1
 			if teams[id] != team:
 				continue
-			var text: String = "Host" if id == 1 else "Player %d" % number
+			var text: String = names.get(id, "Player %d" % number)
 			if id == me:
 				text += " (you)"
 			var accent: Color = BLUE if team == "blue" else (ORANGE if team == "orange" else NEUTRAL)
-			list.add_child(_player_chip(text, accent, id == me, false, id == 1))
+			list.add_child(_player_chip(text, accent, id == me, false, id == host_id))
 		if team != "":
 			var taken: int = teams.values().count(team)
 			var team_color: Color = BLUE if team == "blue" else ORANGE
@@ -283,18 +308,22 @@ func refresh() -> void:
 			list.add_child(waiting_label)
 		join_buttons[team].disabled = teams[me] == team or (team != "" and teams.values().count(team) >= MAX_PER_TEAM)
 	var waiting: int = teams.values().count("")
-	var host := multiplayer.is_server()
-	start_button.visible = host and not started
-	balance_button.visible = host and not started
-	start_button.disabled = waiting > 0
+	var host_here := local_is_host()
+	var dedicated := not teams.has(1)   # on a dedicated server peer 1 is not a player
+	start_button.visible = host_here and not started
+	balance_button.visible = host_here and not started
+	# on a dedicated server players who are still choosing do not block the start
+	start_button.disabled = (teams[me] == "") if dedicated else (waiting > 0)
 	if started:
 		hint.text = "The match has already started. Pick a team to jump in."
-	elif waiting > 0:
+	elif host_here and dedicated and teams[me] == "":
+		hint.text = "You are the host. Pick a team, then press START MATCH"
+	elif waiting > 0 and not dedicated:
 		hint.text = "Waiting for %d player(s) to pick a team" % waiting
-	elif host:
+	elif host_here:
 		hint.text = "Empty slots will be filled with AI players"
 	else:
-		hint.text = "Waiting for the host to start the match"
+		hint.text = "Waiting for %s (host) to start the match" % name_of(host_id)
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -313,8 +342,87 @@ func request_team(team: String) -> void:
 	if started and team != "":
 		main._add_player(id)
 		main.balance_bots()
-	elif main.is_dedicated_server and team != "":
+	elif DEDICATED_AUTOSTART and main.is_dedicated_server and team != "":
 		_start_dedicated_match()
+
+
+# ---- names and host ----------------------------------------------------------------
+# The host is the first player to enter the server (peer 1 when you press HOST GAME).
+# If the host leaves, the player who has been in the longest becomes the new host.
+
+func name_of(id: int) -> String:
+	return String(names.get(id, "Player"))
+
+
+func local_is_host() -> bool:
+	return host_id != 0 and multiplayer.multiplayer_peer != null and multiplayer.get_unique_id() == host_id
+
+
+func _sender_is_host() -> bool:
+	if not multiplayer.is_server():
+		return false
+	var id := multiplayer.get_remote_sender_id()
+	if id == 0:
+		id = 1
+	return id == host_id
+
+
+func send_name() -> void:
+	# Clients tell the server their name right after connecting.
+	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
+		register_name.rpc_id(1, Network.player_name)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func register_name(raw_name: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if id == 0:
+		return
+	names[id] = _unique_name(id, Network.sanitize_name(raw_name))
+	_push()
+
+
+func _unique_name(id: int, wanted: String) -> String:
+	var base := wanted if wanted != "" else "Player"
+	var candidate := base
+	var n := 2
+	while _name_taken(id, candidate):
+		var suffix := " %d" % n
+		candidate = base.substr(0, Network.NAME_MAX_LENGTH - suffix.length()).strip_edges() + suffix
+		n += 1
+	return candidate
+
+
+func _name_taken(id: int, candidate: String) -> bool:
+	for other in names:
+		if other != id and String(names[other]).to_lower() == candidate.to_lower():
+			return true
+	return false
+
+
+@rpc("any_peer", "call_local", "reliable")
+func request_start() -> void:
+	if not _sender_is_host():
+		return
+	if main.is_dedicated_server:
+		if teams.get(host_id, "") != "":
+			_start_dedicated_match()
+	else:
+		start_match()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func request_balance() -> void:
+	if _sender_is_host():
+		auto_balance()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func request_bots(amount: int) -> void:
+	if _sender_is_host():
+		main._adjust_bots(clampi(amount, -1, 1))
 
 
 func _start_dedicated_match() -> void:

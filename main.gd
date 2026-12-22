@@ -59,6 +59,7 @@ var menu_cam: Camera3D
 var menu_orbit := 0.0
 var scenery_built := false
 var ip_edit: LineEdit
+var name_edit: LineEdit
 var status: Label
 var hud: Label
 var goal_banner: Label
@@ -105,6 +106,7 @@ var ready_room: Node3D
 var bot_adjustment := 0
 var is_dedicated_server := false
 var dedicated_restart_elapsed := 0.0
+var join_started_ms := 0   # when the last Join was pressed, for connection diagnostics
 
 
 func _ready() -> void:
@@ -137,7 +139,7 @@ func _process(_delta: float) -> void:
 			menu_cam = null
 	if is_instance_valid(local_player) and is_instance_valid(cloud_layer):
 		cloud_layer.global_position = Vector3(local_player.global_position.x, 0.0, local_player.global_position.z)
-	if multiplayer.is_server() and match_active:
+	if multiplayer.multiplayer_peer != null and multiplayer.is_server() and match_active:
 		time_remaining = maxf(0.0, time_remaining - _delta)
 		clock_sync_elapsed += _delta
 		if clock_sync_elapsed >= 1.0:
@@ -175,11 +177,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		else:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-	if event is InputEventKey and event.pressed and not event.echo and multiplayer.is_server() and match_active and not match_over:
+	# + / - change the number of bots: host only (the host may be a remote player on the Render server)
+	if event is InputEventKey and event.pressed and not event.echo and multiplayer.multiplayer_peer != null and lobby != null and lobby.local_is_host() and match_active and not match_over:
 		if event.keycode == KEY_PLUS or event.keycode == KEY_KP_ADD or (event.keycode == KEY_EQUAL and event.shift_pressed):
-			_adjust_bots(1)
+			lobby.request_bots.rpc_id(1, 1)
 		elif event.keycode == KEY_MINUS or event.keycode == KEY_KP_SUBTRACT:
-			_adjust_bots(-1)
+			lobby.request_bots.rpc_id(1, -1)
 
 
 # ---------------------------------------------------------------- menu
@@ -590,6 +593,26 @@ func _build_menu() -> void:
 
 	column.add_child(_menu_rule())
 
+	# Player name card: this is the name shown above your player and in the lobby
+	var name_card := PanelContainer.new()
+	name_card.add_theme_stylebox_override("panel", _box_style(Color(1, 1, 1, 0.6), Color(1, 1, 1, 0.95), 1, 24, 22, 12))
+	column.add_child(name_card)
+	var name_col := VBoxContainer.new()
+	name_col.add_theme_constant_override("separation", 0)
+	name_card.add_child(name_col)
+	name_col.add_child(_menu_caption("YOUR NAME"))
+	name_edit = LineEdit.new()
+	name_edit.text = Network.player_name
+	name_edit.placeholder_text = "Type your name"
+	name_edit.max_length = Network.NAME_MAX_LENGTH
+	name_edit.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	name_edit.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	name_edit.add_theme_font_size_override("font_size", 24)
+	name_edit.add_theme_font_override("font", GLASS.Pastel.font(700, 0))
+	name_edit.focus_exited.connect(_commit_name)
+	name_edit.text_submitted.connect(func(_text: String): _commit_name())
+	name_col.add_child(name_edit)
+
 	# Host IP card with a small JOIN pill
 	var ip_card := PanelContainer.new()
 	ip_card.add_theme_stylebox_override("panel", _box_style(Color(1, 1, 1, 0.6), Color(1, 1, 1, 0.95), 1, 24, 22, 12))
@@ -603,7 +626,7 @@ func _build_menu() -> void:
 	ip_row.add_child(ip_col)
 	ip_col.add_child(_menu_caption("HOST IP"))
 	ip_edit = LineEdit.new()
-	ip_edit.text = "127.0.0.1"
+	ip_edit.text = Network.DEFAULT_SERVER_URL
 	ip_edit.placeholder_text = "IP address or wss://server"
 	ip_edit.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 	ip_edit.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
@@ -743,16 +766,28 @@ func _build_hud() -> void:
 	_add_world_node(hud_layer)
 
 
+func _commit_name() -> void:
+	if name_edit != null:
+		Network.player_name = name_edit.text
+	Network.commit_player_name()
+	if name_edit != null:
+		name_edit.text = Network.player_name
+
+
 func _on_join_pressed() -> void:
 	if world_built or busy:
 		return
+	_commit_name()
 	var ip := ip_edit.text.strip_edges()
 	if ip.is_empty():
 		status.text = "Type the host's IP address first."
 		return
+	join_started_ms = Time.get_ticks_msec()
+	print("[net] Joining %s (%s)" % [ip, "WebSocket" if Network.is_websocket_address(ip) else "ENet"])
 	var err: int = Network.join_server(ip)
 	if err != OK:
-		status.text = "Could not start the connection (error %d)." % err
+		status.text = "Could not start the connection (error %d: %s)." % [err, error_string(err)]
+		push_warning("[net] " + status.text)
 		return
 	status.text = "Connecting to %s ..." % ip
 	hud_info = "Connected to %s" % ip if Network.is_websocket_address(ip) else "Connected to %s:%d" % [ip, Network.DEFAULT_PORT]
@@ -765,6 +800,7 @@ func _on_host_pressed(use_upnp: bool) -> void:
 	if world_built or busy:
 		return
 	busy = true
+	_commit_name()
 	match_minutes = time_limit_option.get_selected_id()
 	goal_limit = goal_limit_option.get_selected_id()
 	var public_ip := ""
@@ -972,14 +1008,19 @@ func _on_peer_disconnected(id: int) -> void:
 
 
 func _on_connected_to_server() -> void:
+	print("[net] Connected after %d ms as peer %d" % [Time.get_ticks_msec() - join_started_ms, multiplayer.get_unique_id()])
 	menu.hide()
 	if lobby != null:
+		lobby.send_name()
 		lobby.refresh()
 
 
 func _on_connection_failed() -> void:
-	if Network.is_websocket_address(ip_edit.text.strip_edges()):
-		_return_to_menu.call_deferred("Connection failed. Check the secure WebSocket URL and that the server is running.")
+	var address := ip_edit.text.strip_edges()
+	var seconds := (Time.get_ticks_msec() - join_started_ms) / 1000.0
+	push_warning("[net] Connection to %s failed after %.1f s" % [address, seconds])
+	if Network.is_websocket_address(address):
+		_return_to_menu.call_deferred("Connection failed after %.1f s (limit %d s). Check the secure WebSocket URL and that the server is running." % [seconds, int(Network.WEBSOCKET_HANDSHAKE_TIMEOUT)])
 	else:
 		_return_to_menu.call_deferred("Connection failed. Check the IP, that the host is running, and the firewall / port forwarding (UDP %d)." % Network.DEFAULT_PORT)
 

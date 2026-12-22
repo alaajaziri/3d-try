@@ -57,6 +57,7 @@ var slide_dir := Vector3.ZERO
 var slide_hit := false
 var is_bot := false             # AI player, named bot_<team>_<number>, driven by the host
 var bot_brain: Node
+var name_tag: Label3D           # floating name above the player (not shown for yourself)
 var stamina_bar: ProgressBar
 var stamina_tab: Control
 var stamina_fill: StyleBoxFlat
@@ -88,6 +89,7 @@ func _ready() -> void:
 	else:
 		_place_at_kickoff()
 	apply_team()
+	apply_name()
 	if is_bot:
 		if multiplayer.is_server():
 			bot_brain = BOT_BRAIN.new()
@@ -146,6 +148,35 @@ func apply_team() -> void:
 			body_mat.albedo_color = Color(0.15, 0.42, 1.0)
 		"orange":
 			body_mat.albedo_color = Color(1.0, 0.45, 0.05)
+
+
+func display_name() -> String:
+	if is_bot:
+		return "Bot %s" % str(name).get_slice("_", 2)
+	var lobby := get_node_or_null("../../Lobby")
+	if lobby == null:
+		return "Player"
+	return lobby.name_of(str(name).to_int())
+
+
+# Updates the floating name: team colour, gold with [HOST] for the host.
+func apply_name() -> void:
+	if name_tag == null:
+		return
+	var text := display_name()
+	var tint := Color(1, 1, 1)
+	match team_name():
+		"blue":
+			tint = Color(0.62, 0.78, 1.0)
+		"orange":
+			tint = Color(1.0, 0.78, 0.55)
+	if not is_bot:
+		var lobby := get_node_or_null("../../Lobby")
+		if lobby != null and lobby.host_id == str(name).to_int():
+			text = "[HOST] " + text
+			tint = Color(1.0, 0.86, 0.35)
+	name_tag.text = text
+	name_tag.modulate = tint
 
 
 func _place_at_kickoff() -> void:
@@ -610,6 +641,19 @@ func _build_body(id: int) -> void:
 		nose_mat.albedo_color = Color(0.1, 0.1, 0.1)
 		nose.material_override = nose_mat
 		visual.add_child(nose)
+
+		# Name above the head. fixed_size keeps it the same size on screen at any distance;
+		# make pixel_size bigger / smaller to resize it. It is under "visual", so it is hidden
+		# for your own player.
+		name_tag = Label3D.new()
+		name_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		name_tag.fixed_size = true
+		name_tag.pixel_size = 0.00068
+		name_tag.font_size = 64
+		name_tag.outline_size = 16
+		name_tag.outline_modulate = Color(0.08, 0.1, 0.25, 0.9)
+		name_tag.position = Vector3(0.0, 2.3, 0.0)
+		visual.add_child(name_tag)
 
 	head = Node3D.new()
 	head.name = "Head"

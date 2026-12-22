@@ -4,9 +4,49 @@ extends Node
 
 const DEFAULT_PORT := 28960
 const MAX_CLIENTS := 8
+const DEFAULT_SERVER_URL := "wss://unreall-ball.onrender.com/"   # pre-filled in the menu
+# Godot's default is 3 s. Building the world right after Join blocks the game for longer
+# than that, so the handshake expired before it could even be processed.
+const WEBSOCKET_HANDSHAKE_TIMEOUT := 30.0
 
 # Kept so the old Network_setup.gd does not break if you open it.
 var ip_address := ""
+
+# ---- player name (shown above your player and in the lobby) ----
+const NAME_MAX_LENGTH := 16
+const NAME_SETTINGS_PATH := "user://settings.cfg"
+var player_name := "Player"
+
+
+func _ready() -> void:
+	var config := ConfigFile.new()
+	if config.load(NAME_SETTINGS_PATH) == OK:
+		var saved := sanitize_name(str(config.get_value("player", "name", "")))
+		if saved != "":
+			player_name = saved
+
+
+# Removes control characters and cuts the name to NAME_MAX_LENGTH. May return "".
+func sanitize_name(raw: String) -> String:
+	var cleaned := ""
+	for i in raw.length():
+		var code := raw.unicode_at(i)
+		if code >= 32 and code != 127:
+			cleaned += raw[i]
+	cleaned = cleaned.strip_edges()
+	if cleaned.length() > NAME_MAX_LENGTH:
+		cleaned = cleaned.substr(0, NAME_MAX_LENGTH).strip_edges()
+	return cleaned
+
+
+# Call after player_name was edited: cleans it up and remembers it for next time.
+func commit_player_name() -> void:
+	var cleaned := sanitize_name(player_name)
+	player_name = cleaned if cleaned != "" else "Player"
+	var config := ConfigFile.new()
+	config.load(NAME_SETTINGS_PATH)   # missing file on first run is fine
+	config.set_value("player", "name", player_name)
+	config.save(NAME_SETTINGS_PATH)
 
 
 func create_server(port: int = DEFAULT_PORT) -> int:
@@ -32,6 +72,7 @@ func join_server(ip: String = "", port: int = DEFAULT_PORT) -> int:
 	var err: int
 	if is_websocket_address(ip):
 		var websocket_peer := WebSocketMultiplayerPeer.new()
+		websocket_peer.handshake_timeout = WEBSOCKET_HANDSHAKE_TIMEOUT
 		err = websocket_peer.create_client(ip)
 		peer = websocket_peer
 	else:

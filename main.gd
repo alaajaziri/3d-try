@@ -105,6 +105,7 @@ var world_built := false
 var busy := false
 var prematch := false          # true while everybody waits in the ready room
 var ready_room: Node3D
+var portal_barrier: Node
 var bot_adjustment := 0
 var cloud_mats: Array[StandardMaterial3D] = []
 var end_cursor := false
@@ -669,11 +670,13 @@ func _build_menu() -> void:
 	host_btn.tooltip_text = "Host a match on your LAN / VPN"
 	host_btn.pressed.connect(_on_host_pressed.bind(false))
 	column.add_child(host_btn)
-	var upnp_btn := GLASS.PillButton.new("PORT (UPNP)", "outline", 18)
-	upnp_btn.custom_minimum_size = Vector2(0, 50)
-	upnp_btn.tooltip_text = "Host and ask your router to open the port with UPnP"
-	upnp_btn.pressed.connect(_on_host_pressed.bind(true))
-	column.add_child(upnp_btn)
+	var render_btn := GLASS.PillButton.new("RENDER SERVER", "mint", 20)
+	render_btn.custom_minimum_size = Vector2(0, 56)
+	render_btn.tooltip_text = "Join the online server"
+	render_btn.pressed.connect(func():
+		ip_edit.text = Network.DEFAULT_SERVER_URL
+		_on_join_pressed())
+	column.add_child(render_btn)
 
 	var quit_btn := GLASS.PillButton.new("QUIT", "text", 18)
 	quit_btn.text_color = GLASS.Pastel.CORAL
@@ -903,9 +906,39 @@ func _on_portal_opened() -> void:
 		_begin_match(true)
 
 
+# server only: end the match and put everything back to how a fresh server looks
+func stop_match() -> void:
+	if not multiplayer.is_server():
+		return
+	match_generation += 1   # cancels a pending kick-off after a goal
+	bot_adjustment = 0
+	goal_locked = false
+	dedicated_restart_elapsed = 0.0
+	clock_sync_elapsed = 0.0
+	for p in players.get_children():
+		p.queue_free()
+	_clear_ready_room.rpc()
+	_set_match_state.rpc(match_minutes, goal_limit, float(match_minutes * 60), 0, 0, false, false)
+	var ball := get_node_or_null("Ball")
+	if ball != null:
+		ball.call_deferred("reset_ball")
+
+
+@rpc("authority", "call_local", "reliable")
+func _clear_ready_room() -> void:
+	prematch = false
+	if is_instance_valid(ready_room):
+		ready_room.queue_free()
+	ready_room = null
+	if is_instance_valid(portal_barrier):
+		portal_barrier.queue_free()   # reopen the tunnel for the next match
+	portal_barrier = null
+
+
 func _on_portal_crossed() -> void:
 	# The ball is already held in by the tunnel blocker; this only restores the fence.
 	_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, 0.0), PI / 2.0)
+	portal_barrier = world_nodes.back()
 
 
 func _begin_match(from_prematch: bool = false) -> void:

@@ -259,6 +259,12 @@ func remove_peer(id: int) -> void:
 	join_order.erase(id)
 	if host_id == id:
 		host_id = join_order[0] if not join_order.is_empty() else 0   # next oldest player
+		# online server: the match ends with its host, the next one starts from scratch
+		if main.is_dedicated_server:
+			started = false
+			for other in teams:
+				teams[other] = ""
+			main.stop_match()
 	_push()
 	main.balance_bots()
 

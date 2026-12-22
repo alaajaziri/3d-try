@@ -4,7 +4,7 @@ extends Node
 
 const DEFAULT_PORT := 28960
 const MAX_CLIENTS := 8
-const DEFAULT_SERVER_URL := "wss://unreall-ball.onrender.com/"   # pre-filled in the menu
+const DEFAULT_SERVER_URL := "wss://threed-try.onrender.com/"   # pre-filled in the menu
 # Godot's default is 3 s. Building the world right after Join blocks the game for longer
 # than that, so the handshake expired before it could even be processed.
 const WEBSOCKET_HANDSHAKE_TIMEOUT := 30.0

@@ -1110,6 +1110,8 @@ func _start_dedicated_server() -> void:
 		get_tree().quit(1)
 		return
 
+	# headless has no vsync: without a cap it spins the CPU and floods clients with updates
+	Engine.max_fps = 60
 	var err := Network.create_websocket_server(port, "0.0.0.0")
 	if err != OK:
 		push_error("Could not start the WebSocket server on port %d (error %d)." % [port, err])

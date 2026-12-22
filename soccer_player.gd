@@ -883,6 +883,7 @@ func _kick(up_amount: float, power: float) -> bool:
 		curve -= 1.0
 	if Input.is_physical_key_pressed(KEY_C):
 		curve += 1.0
+	ball.predict_kick(dir, power)   # shows the shot now instead of after the round trip
 	ball.request_kick.rpc_id(1, dir, power, curve)
 	kick_window = STEER_TIME
 	return true

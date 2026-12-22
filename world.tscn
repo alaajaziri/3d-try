@@ -1,10 +1,10 @@
-[gd_scene load_steps=23 format=4 uid="uid://cpfd6aluanlua"]
+[gd_scene load_steps=23 format=4 uid="uid://dp77r6yyernb0"]
 
 [ext_resource type="Script" path="res://KinematicBody.gd" id="1"]
-[ext_resource type="PackedScene" uid="uid://dkbrdpfgrab2" path="res://arena.tscn" id="2"]
+[ext_resource type="PackedScene" uid="uid://cr0hybm0ru5na" path="res://arena.tscn" id="2"]
 [ext_resource type="Script" path="res://ball.gd" id="3"]
 [ext_resource type="Material" path="res://mat.material" id="4"]
-[ext_resource type="Texture2D" uid="uid://cknnmtspl5w63" path="res://Soccer Player Map.jpg" id="5"]
+[ext_resource type="Texture2D" path="res://Soccer Player Map.jpg" id="5"]
 [ext_resource type="Script" path="res://RayCast.gd" id="6"]
 [ext_resource type="PackedScene" uid="uid://bcd25pbf7k3o7" path="res://metal_barrier__game_ready__4k.glb" id="7"]
 

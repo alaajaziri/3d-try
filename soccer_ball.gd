@@ -126,11 +126,64 @@ func _physics_process(_delta: float) -> void:
 				_lifter = ""
 		# while someone controls the ball, player bodies can't knock it away
 		collision_mask = 1 if _dribbler != "" else 3
-		_sync_state.rpc(global_position, Quaternion(global_transform.basis), _dribbler, _lifter)
+		_sync_state.rpc(global_position, Quaternion(global_transform.basis), _dribbler, _lifter, linear_velocity)
 	else:
-		var new_pos := global_position.lerp(_target_pos, 0.4)
-		var new_rot := Quaternion(global_transform.basis).slerp(_target_rot, 0.4)
-		global_transform = Transform3D(Basis(new_rot), new_pos)
+		_client_move(_delta)
+
+
+# ---- client side: hide the network delay ----
+var _target_vel := Vector3.ZERO
+var _snap_age := 0.0      # time since the last server update
+var _lead := 0.0          # how far ahead of the server we draw after our own kick
+var _pred_left := 0.0     # > 0: showing our own kick before the server answers
+var _pred_time := 0.0
+var _pred_vel := Vector3.ZERO
+var _pred_dir := Vector3.ZERO
+var _mute_echo_until := 0
+
+
+# called on the kicker's own PC: move the ball and play the sound right away
+func predict_kick(direction: Vector3, power: float) -> void:
+	if multiplayer.is_server() or direction.length() < 0.001:
+		return
+	var pace := clampf(power, 0.0, MAX_SPEED)
+	_pred_dir = direction.normalized()
+	_pred_vel = _pred_dir * pace
+	_pred_left = 0.8   # give up if the server never confirms
+	_pred_time = 0.0
+	_lead = 0.0
+	_play_sound("shot" if pace >= 22.0 else "kick", clampf(pace / 26.0, 0.4, 1.0))
+	_mute_echo_until = Time.get_ticks_msec() + 1000   # don't play it twice
+
+
+func _client_move(delta: float) -> void:
+	_snap_age += delta
+	var pos := global_position
+	var rot := Quaternion(global_transform.basis)
+	if _pred_left > 0.0:
+		_pred_left -= delta
+		_pred_time += delta
+		_pred_vel.y -= 9.8 * delta
+		pos += _pred_vel * delta
+		if pos.y < RADIUS:
+			pos.y = RADIUS
+			_pred_vel.y = absf(_pred_vel.y) * 0.55
+		pos = _inside_pitch(pos)
+	else:
+		var t := minf(_snap_age, 0.1) + _lead
+		_lead = move_toward(_lead, 0.0, delta * 0.25)
+		var goal := _target_pos + _target_vel * t
+		if _target_pos.y > RADIUS + 0.1:
+			goal.y -= 4.9 * t * t
+		goal.y = maxf(goal.y, minf(_target_pos.y, RADIUS))
+		goal = _inside_pitch(goal)
+		pos = goal if pos.distance_to(goal) > 12.0 else pos.lerp(goal, 0.4)
+		rot = rot.slerp(_target_rot, 0.4)
+	global_transform = Transform3D(Basis(rot), pos)
+
+
+func _inside_pitch(p: Vector3) -> Vector3:
+	return Vector3(clampf(p.x, -20.6, 20.6), p.y, clampf(p.z, -37.5, 37.5))
 
 
 func _roll_and_touch(delta: float) -> void:
@@ -315,15 +368,26 @@ func _apply_tackle(player: Node3D, direction: Vector3) -> void:
 
 # server -> everyone: where the ball is
 @rpc("authority", "call_remote", "unreliable_ordered")
-func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: String = "") -> void:
+func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: String = "", vel: Vector3 = Vector3.ZERO) -> void:
 	_dribbler = holder
 	_lifter = lifter
 	_target_pos = pos
 	_target_rot = rot
+	_target_vel = vel
+	_snap_age = 0.0
+	# the server has applied our kick (faster than any dribble): follow it again,
+	# drawn ahead by the delay so the ball doesn't jump backwards
+	if _pred_left > 0.0 and vel.length() > 11.5 and vel.normalized().dot(_pred_dir) > 0.8:
+		_pred_left = 0.0
+		_lead = minf(_pred_time, 0.25)
 
 
 @rpc("authority", "call_local", "unreliable")
 func _play_sound(sound: String, strength: float) -> void:
+	# our own kick was already played by predict_kick()
+	if not multiplayer.is_server() and multiplayer.get_remote_sender_id() == 1 and sound in ["kick", "shot"] and Time.get_ticks_msec() < _mute_echo_until:
+		_mute_echo_until = 0
+		return
 	var sfx := get_node_or_null("../Sfx")
 	if sfx != null:
 		sfx.play_at(sound, global_position, strength)

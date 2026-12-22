@@ -15,4 +15,5 @@ collision_layer = 2
 script = ExtResource("1_player")
 
 [node name="Sync" type="MultiplayerSynchronizer" parent="."]
+replication_interval = 0.016
 replication_config = SubResource("SceneReplicationConfig_1")

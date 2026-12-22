@@ -1,4 +1,4 @@
-[gd_scene load_steps=2 format=3 uid="uid://ccss7a6ivq53s"]
+[gd_scene load_steps=2 format=3 uid="uid://c5odu372qu38t"]
 
 [ext_resource type="Script" path="res://Network_setup.gd" id="1"]
 

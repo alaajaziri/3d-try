@@ -362,33 +362,25 @@ class Selector extends Control:
 
 
 class ScoreBoard extends Control:
-	# Trapezoid scoreboard (top centre). Exposes the four labels the match code updates.
+	# Compact scoreboard (top centre): blue block, clock, orange block.
+	# Exposes the four labels the match code updates.
 	var blue_label: Label
 	var orange_label: Label
 	var clock_label: Label
 	var rule_label: Label
-	var outline := PackedVector2Array()
-	var blue_tab := PackedVector2Array()
-	var orange_tab := PackedVector2Array()
-	const W := 664.0
-	const H := 128.0
+	const W := 560.0
+	const H := 92.0
+	const SIDE := 188.0   # width of each team block
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(W, H)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
-		outline = Pastel.rounded_poly(PackedVector2Array([
-			Vector2(0, 0), Vector2(W, 0), Vector2(W - 30, 66), Vector2(W - 219, 66),
-			Vector2(W - 239, 126), Vector2(239, 126), Vector2(219, 66), Vector2(30, 66)]), 12.0)
-		blue_tab = Pastel.rounded_poly(PackedVector2Array([
-			Vector2(34, 9), Vector2(248, 9), Vector2(236, 56), Vector2(34, 56)]), 12.0)
-		orange_tab = Pastel.rounded_poly(PackedVector2Array([
-			Vector2(W - 248, 9), Vector2(W - 34, 9), Vector2(W - 34, 56), Vector2(W - 236, 56)]), 12.0)
-		blue_label = _text_label("0", 46, Pastel.BLUE_DEEP, Rect2(146, 9, 92, 47), 800)
-		orange_label = _text_label("0", 46, Pastel.ORANGE_DEEP, Rect2(W - 238, 9, 92, 47), 800)
-		_text_label("BLUE", 20, Pastel.BLUE, Rect2(40, 9, 110, 47), 700, 2)
-		_text_label("ORANGE", 20, Pastel.ORANGE, Rect2(W - 150, 9, 110, 47), 700, 2)
-		clock_label = _text_label("00:00", 44, Pastel.NAVY, Rect2(226, 20, W - 452, 58), 800)
-		rule_label = _text_label("", 15, Pastel.MUTED, Rect2(226, 74, W - 452, 24), 600, 2)
+		_text_label("BLUE", 21, Color.WHITE, Rect2(12, 6, 118, 74), 700, 3)
+		_text_label("ORANGE", 21, Color.WHITE, Rect2(W - 130, 6, 118, 74), 700, 2)
+		blue_label = _text_label("0", 50, Color.WHITE, Rect2(124, 6, 60, 74), 800)
+		orange_label = _text_label("0", 50, Color.WHITE, Rect2(W - 184, 6, 60, 74), 800)
+		clock_label = _text_label("00:00", 40, Pastel.NAVY, Rect2(SIDE + 6, 10, W - SIDE * 2 - 12, 46), 800)
+		rule_label = _text_label("", 13, Pastel.MUTED, Rect2(SIDE + 6, 55, W - SIDE * 2 - 12, 22), 600, 2)
 
 	func _text_label(t: String, fs: int, col: Color, rect: Rect2, weight: int, spacing: int = 0) -> Label:
 		var l := Pastel.label(t, fs, col, weight, spacing, HORIZONTAL_ALIGNMENT_CENTER)
@@ -399,30 +391,12 @@ class ScoreBoard extends Control:
 		return l
 
 	func _draw() -> void:
-		for i in range(4):
-			var g := float(i) * 3.0
-			var grown := Geometry2D.offset_polygon(outline, g, Geometry2D.JOIN_MITER)
-			if not grown.is_empty():
-				draw_colored_polygon(grown[0], Color(0.45, 0.35, 0.7, 0.05))
-		draw_set_transform(Vector2(0, 6))
-		draw_colored_polygon(outline, Pastel.LIP)
-		draw_set_transform(Vector2.ZERO)
-		draw_colored_polygon(outline, Pastel.CREAM)
-		var closed := outline.duplicate()
-		closed.append(outline[0])
-		draw_polyline(closed, Color.WHITE, 2.5, true)
-		draw_colored_polygon(blue_tab, Color(0.62, 0.77, 0.98))
-		draw_colored_polygon(orange_tab, Color(1.0, 0.74, 0.48))
-		var bc := blue_tab.duplicate()
-		bc.append(blue_tab[0])
-		draw_polyline(bc, Color.WHITE, 1.9, true)
-		var oc := orange_tab.duplicate()
-		oc.append(orange_tab[0])
-		draw_polyline(oc, Color.WHITE, 1.9, true)
-		var mx := W * 0.5
-		draw_line(Vector2(mx - 54, 112), Vector2(mx - 20, 112), Color(0.6, 0.62, 0.8, 0.55), 2.0, true)
-		draw_line(Vector2(mx + 20, 112), Vector2(mx + 54, 112), Color(0.6, 0.62, 0.8, 0.55), 2.0, true)
-		Pastel.draw_icon(self, "ball", Vector2(mx, 112), 8.0, Pastel.NAVY)
+		var card := Rect2(0, 0, W, H - 6.0)
+		Pastel.fill_round(self, Rect2(0, 6, W, H - 6.0), 22.0, Pastel.LIP)
+		Pastel.fill_round(self, card, 22.0, Pastel.CREAM)
+		Pastel.stroke_round(self, card.grow(-1.0), 21.0, Color.WHITE, 2.0)
+		Pastel.fill_round(self, Rect2(8, 8, SIDE - 8.0, H - 22.0), 16.0, Pastel.BLUE, Pastel.BLUE_DEEP, true, true)
+		Pastel.fill_round(self, Rect2(W - SIDE, 8, SIDE - 8.0, H - 22.0), 16.0, Pastel.ORANGE, Pastel.ORANGE_DEEP, true, true)
 
 
 class StaminaTab extends Control:

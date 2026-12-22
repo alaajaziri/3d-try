@@ -18,6 +18,8 @@ const GOAL_DEPTH := 3.0     # how far the net goes behind the goal line
 const GOAL_BACK_H := 1.9    # height of the net at the back (the roof slopes down to it)
 var _goal_net_mat: ShaderMaterial
 const SFX_SCRIPT := preload("res://sfx.gd")
+const CURSOR := preload("res://cursor.gd")
+const DAY_NIGHT := preload("res://day_night.gd")
 const READY_ROOM_SCRIPT := preload("res://ready_room.gd")
 const CROWD_SCRIPT := preload("res://crowd.gd")
 const GRASS_TUFTS := 60000                   # more = thicker grass, but slower
@@ -38,9 +40,9 @@ const ISLETS: Array = [
 ]
 
 const UI_PANEL := Color(1.0, 1.0, 1.0, 0.5)
-const UI_ACCENT := Color(0.36, 0.8, 0.76)
-const UI_TEXT := Color(0.15, 0.18, 0.36)
-const UI_MUTED := Color(0.42, 0.45, 0.62)
+const UI_ACCENT := Color(0.89, 0.45, 0.28)
+const UI_TEXT := Color(0.29, 0.16, 0.28)
+const UI_MUTED := Color(0.54, 0.36, 0.46)
 const UI_BLUE := Color(0.33, 0.55, 0.92)
 const UI_ORANGE := Color(0.96, 0.58, 0.28)
 
@@ -104,6 +106,8 @@ var busy := false
 var prematch := false          # true while everybody waits in the ready room
 var ready_room: Node3D
 var bot_adjustment := 0
+var cloud_mats: Array[StandardMaterial3D] = []
+var end_cursor := false
 var is_dedicated_server := false
 var dedicated_restart_elapsed := 0.0
 var join_started_ms := 0   # when the last Join was pressed, for connection diagnostics
@@ -119,6 +123,7 @@ func _ready() -> void:
 	if is_dedicated_server:
 		_start_dedicated_server()
 		return
+	CURSOR.apply(get_tree())
 	_build_scenery()
 	_build_menu()
 	_build_perf_pill()
@@ -126,6 +131,7 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	_update_perf_pill(_delta)
+	_update_end_cursor()
 	_update_clouds(_delta)
 	_update_terrain_clouds(_delta)
 	if menu_cam != null and is_instance_valid(menu_cam):
@@ -164,6 +170,22 @@ func _process(_delta: float) -> void:
 			if low_time != clock_warning:
 				clock_warning = low_time
 				clock_label.add_theme_color_override("font_color", Color(1.0, 0.4, 0.34) if low_time else UI_TEXT)
+
+
+# The end screen needs a visible mouse; give it back to the game on the next match.
+func _update_end_cursor() -> void:
+	var over := match_over and hud != null
+	if over == end_cursor:
+		return
+	end_cursor = over
+	if over:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		return
+	if players == null or lobby == null or lobby.layer.visible:
+		return
+	for p in players.get_children():
+		if not p.is_bot and p.is_multiplayer_authority() and not p._settings_open:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -236,13 +258,13 @@ func _make_ui_theme() -> Theme:
 		t.set_font_size("font_size", type_name, 18)
 
 	t.set_type_variation("PrimaryButton", "Button")
-	t.set_stylebox("normal", "PrimaryButton", _box_style(Color(0.6, 0.93, 0.84, 0.95), Color(1, 1, 1, 0.9), 1, 22, 22, 12))
-	t.set_stylebox("hover", "PrimaryButton", _box_style(Color(0.72, 0.97, 0.9, 1.0), Color(1, 1, 1, 1.0), 1, 22, 22, 12))
-	t.set_stylebox("pressed", "PrimaryButton", _box_style(Color(0.46, 0.84, 0.74, 1.0), Color(1, 1, 1, 1.0), 1, 22, 22, 12))
-	t.set_color("font_color", "PrimaryButton", Color(0.06, 0.3, 0.27))
-	t.set_color("font_hover_color", "PrimaryButton", Color(0.06, 0.3, 0.27))
-	t.set_color("font_pressed_color", "PrimaryButton", Color(0.04, 0.22, 0.2))
-	t.set_color("font_focus_color", "PrimaryButton", Color(0.06, 0.3, 0.27))
+	t.set_stylebox("normal", "PrimaryButton", _box_style(Color(1.0, 0.72, 0.30), Color(1, 1, 1, 0.9), 1, 22, 22, 12))
+	t.set_stylebox("hover", "PrimaryButton", _box_style(Color(1.0, 0.80, 0.45), Color(1, 1, 1, 1.0), 1, 22, 22, 12))
+	t.set_stylebox("pressed", "PrimaryButton", _box_style(Color(0.90, 0.60, 0.22), Color(1, 1, 1, 1.0), 1, 22, 22, 12))
+	t.set_color("font_color", "PrimaryButton", UI_TEXT)
+	t.set_color("font_hover_color", "PrimaryButton", UI_TEXT)
+	t.set_color("font_pressed_color", "PrimaryButton", UI_TEXT)
+	t.set_color("font_focus_color", "PrimaryButton", UI_TEXT)
 
 	t.set_stylebox("panel", "PopupMenu", _box_style(Color(0.97, 0.95, 1.0, 0.97), Color(1, 1, 1, 1.0), 1, 16, 8, 8, 14))
 	t.set_stylebox("hover", "PopupMenu", _box_style(Color(0.84, 0.8, 1.0, 0.7), no_border, 0, 10, 6, 4))
@@ -260,9 +282,9 @@ func _make_ui_theme() -> Theme:
 	# Sliders (settings menu): soft track, teal filled part, lilac round grabber.
 	t.set_stylebox("slider", "HSlider", _box_style(Color(0.4, 0.4, 0.7, 0.2), no_border, 0, 4, 0, 3))
 	t.set_stylebox("grabber_area", "HSlider", _box_style(UI_ACCENT, no_border, 0, 4, 0, 3))
-	t.set_stylebox("grabber_area_highlight", "HSlider", _box_style(Color(0.5, 0.9, 0.85), no_border, 0, 4, 0, 3))
-	t.set_icon("grabber", "HSlider", _dot_texture(22, Color(0.52, 0.55, 0.9)))
-	t.set_icon("grabber_highlight", "HSlider", _dot_texture(22, Color(0.62, 0.65, 0.98)))
+	t.set_stylebox("grabber_area_highlight", "HSlider", _box_style(Color(1.0, 0.66, 0.34), no_border, 0, 4, 0, 3))
+	t.set_icon("grabber", "HSlider", _dot_texture(22, Color(0.70, 0.40, 0.50)))
+	t.set_icon("grabber_highlight", "HSlider", _dot_texture(22, Color(0.89, 0.45, 0.28)))
 	t.set_icon("grabber_disabled", "HSlider", _dot_texture(22, Color(0.7, 0.72, 0.8)))
 	return t
 
@@ -545,14 +567,16 @@ func _build_menu() -> void:
 	title_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_box.add_theme_constant_override("separation", 4)
 	menu.add_child(title_box)
-	title_box.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	title_box.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	title_box.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	title_box.offset_top = 36
 	title_box.add_child(GLASS.IconRect.new("ball", 34.0, Color(0.46, 0.46, 0.72), Color(1, 1, 1, 0.95)))
-	var title := GLASS.Pastel.label("SKY ARENA", 60, Color.WHITE, 400, 14, HORIZONTAL_ALIGNMENT_CENTER)
-	title.add_theme_color_override("font_shadow_color", Color(0.4, 0.3, 0.65, 0.38))
+	var title := GLASS.Pastel.label("SKY ARENA", 76, Color(1.0, 0.94, 0.86), 800, 6, HORIZONTAL_ALIGNMENT_CENTER)
+	title.add_theme_color_override("font_shadow_color", Color(0.42, 0.22, 0.34))
+	title.add_theme_color_override("font_outline_color", Color(0.42, 0.22, 0.34))
+	title.add_theme_constant_override("outline_size", 12)
 	title.add_theme_constant_override("shadow_offset_x", 0)
-	title.add_theme_constant_override("shadow_offset_y", 4)
+	title.add_theme_constant_override("shadow_offset_y", 8)
 	title_box.add_child(title)
 
 	# Settings panel, left
@@ -844,7 +868,7 @@ func _send_match_state(peer_id: int) -> void:
 
 
 func _begin_prematch() -> void:
-	# Server only: everybody waits in the ready room, the match starts when the portal opens.
+	# Server only: everybody waits in the ready room, the match starts when the tunnel gate opens.
 	match_generation += 1
 	blue_score = 0
 	orange_score = 0
@@ -880,13 +904,7 @@ func _on_portal_opened() -> void:
 
 
 func _on_portal_crossed() -> void:
-	_add_box(
-		Vector3(PITCH_W / 2.0 + 0.5, 1.3, 0.0),
-		Vector3(1.5, 2.6, 2.2),
-		Color.WHITE,
-		false,
-		true
-	)
+	# The ball is already held in by the tunnel blocker; this only restores the fence.
 	_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, 0.0), PI / 2.0)
 
 
@@ -1119,6 +1137,7 @@ func _stop_world() -> void:
 	clock_label = null
 	goal_rule_label = null
 	cloud_items.clear()
+	cloud_mats.clear()
 	goal_banner = null
 	replay_button = null
 	lobby = null
@@ -1283,6 +1302,12 @@ func _build_environment() -> void:
 	sun.directional_shadow_max_distance = 110.0
 	_add_world_node(sun)
 
+	var day_night := DAY_NIGHT.new()
+	day_night.env = env
+	day_night.sun = sun
+	day_night.sky_mat = sky_material
+	_add_world_node(day_night)
+
 
 func _build_cloud_layer() -> void:
 	cloud_layer = Node3D.new()
@@ -1294,6 +1319,7 @@ func _build_cloud_layer() -> void:
 	cloud_material.albedo_color = Color(1.0, 0.72, 0.66)
 	cloud_material.emission_enabled = true
 	cloud_material.emission = Color(0.85, 0.38, 0.38)
+	cloud_mats.append(cloud_material)
 	cloud_material.emission_energy_multiplier = 0.35
 	cloud_material.disable_fog = true
 	cloud_material.roughness = 0.94
@@ -1398,6 +1424,7 @@ func _build_terrain_clouds() -> void:
 	lit_material.albedo_color = Color(1.0, 0.78, 0.72)
 	lit_material.emission_enabled = true
 	lit_material.emission = Color(0.9, 0.45, 0.42)
+	cloud_mats.append(lit_material)
 	lit_material.emission_energy_multiplier = 0.4
 	lit_material.disable_fog = true
 	lit_material.roughness = 0.94
@@ -1405,6 +1432,7 @@ func _build_terrain_clouds() -> void:
 	shade_material.albedo_color = Color(0.74, 0.5, 0.64)
 	shade_material.emission_enabled = true
 	shade_material.emission = Color(0.55, 0.28, 0.42)
+	cloud_mats.append(shade_material)
 	shade_material.emission_energy_multiplier = 0.3
 	shade_material.disable_fog = true
 	shade_material.roughness = 0.96
@@ -1642,7 +1670,7 @@ func _build_pitch() -> void:
 		var over_h := wall_h - (GOAL_H + GOAL_R)
 		_add_box(Vector3(0, GOAL_H + GOAL_R + over_h / 2.0, end_z), Vector3(wall_x0 * 2.0, over_h, 1.5), white, false, true)
 	_add_box(Vector3(-hw - 0.5, wall_h / 2.0, 0), Vector3(1.5, wall_h, PITCH_L + 2.0), white, false, true)
-	var portal_gap_width := 2.2
+	var portal_gap_width := 3.0
 	var side_wall_length := PITCH_L + 2.0
 	var side_segment_length := (side_wall_length - portal_gap_width) / 2.0
 	var side_segment_offset := (side_wall_length + portal_gap_width) / 4.0

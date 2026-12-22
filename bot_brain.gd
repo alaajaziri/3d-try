@@ -139,7 +139,7 @@ func _think() -> void:
 
 	_face = Vector3.ZERO
 	_separate_foes = not _chasing
-	if _chasing and d_me <= HAVE_BALL and ball_pos.y < 1.6:
+	if _chasing and d_me <= HAVE_BALL and ball_pos.y < 1.6 and ball.can_play(str(me.name)):
 		_with_ball(ball, a, my_pos, ball_pos, mates, foes)
 		return
 	_hold = 0.0

@@ -22,7 +22,7 @@ var _steer_owner := 0        # peer id allowed to steer, 0 = nobody
 var _steer_left := 0.0
 var _turn_left := 0.0
 var _lift_left := 0.0
-const DRIBBLE_RANGE := BODY_TOUCH_RANGE # possession starts only at player-ball contact
+const DRIBBLE_RANGE := 1.6     # control radius: a loose ball this close in front of you is yours
 const DRIBBLE_DISTANCE := 0.95 # where the ball sits ahead of your feet
 const DRIBBLE_GRIP := 8.0      # higher = stickier
 const KEEP_RANGE := 2.4        # once it's yours, how far it can drift before you lose it
@@ -36,6 +36,9 @@ var _sprint_touch_cd := 0.0    # ball-wide cooldown prevents chained sprint push
 const LIFT_SPEED := 6.2        # straight-up speed of the pop-up (middle click), always the same
 const LIFT_RANGE := 2.6
 var _lift_cd := 0.0
+const LIFT_GUARD_MAX := 2.0   # safety limit if the ball never comes down
+var _lifter := ""             # who popped it up: opponents can't touch it until it lands
+var _lift_guard := 0.0
 var _lob_air := false          # a lob is in the air: it loses speed on the first bounce
 var _frame_cooldown := 0.0     # so a post doesn't ring twice in one touch
 var _player_pos := {}
@@ -116,7 +119,14 @@ func _physics_process(_delta: float) -> void:
 		_last_vel = linear_velocity
 		if global_position.y < -10.0 or global_position.length() > 150.0:
 			reset_ball()
-		_sync_state.rpc(global_position, Quaternion(global_transform.basis))
+		if _lifter != "":
+			_lift_guard -= _delta
+			var landed := global_position.y < RADIUS + 0.15 and linear_velocity.y <= 0.5 and _lift_guard < LIFT_GUARD_MAX - 0.3
+			if landed or _lift_guard <= 0.0:
+				_lifter = ""
+		# while someone controls the ball, player bodies can't knock it away
+		collision_mask = 1 if _dribbler != "" else 3
+		_sync_state.rpc(global_position, Quaternion(global_transform.basis), _dribbler, _lifter)
 	else:
 		var new_pos := global_position.lerp(_target_pos, 0.4)
 		var new_rot := Quaternion(global_transform.basis).slerp(_target_rot, 0.4)
@@ -168,7 +178,8 @@ func _roll_and_touch(delta: float) -> void:
 			var reach := BODY_TOUCH_RANGE
 			# your own body doesn't bump the ball you're keeping, so turns don't knock it away
 			var keeping := str(p.name) == _dribbler and pv.length() <= 11.0
-			if not keeping and height > -0.2 and height < 2.0 and off.length() < reach and off.length() > 0.01:
+			var protected := _dribbler != "" and str(p.name) != _dribbler
+			if not keeping and not protected and height > -0.2 and height < 2.0 and off.length() < reach and off.length() > 0.01:
 				var normal := off.normalized()
 				var closing := (pv - v).dot(normal)
 				if closing > 0.0:
@@ -190,7 +201,11 @@ func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 		return v
 	var best: Node3D = null
 	var best_dist := 100.0
+	# while the holder has it, nobody else can take it just by walking up
+	var held := _dribbler != "" and players.has_node(NodePath(_dribbler))
 	for p: Node3D in players.get_children():
+		if held and str(p.name) != _dribbler:
+			continue
 		var off := global_position - p.global_position
 		var height := off.y
 		off.y = 0.0
@@ -243,6 +258,22 @@ func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 	return Vector3(flat.x, v.y, flat.z)
 
 
+# true if this player may kick the ball: it is loose, or it is theirs
+func can_play(player_name: String) -> bool:
+	if lift_blocks(player_name):
+		return false
+	return _dribbler == "" or _dribbler == player_name
+
+
+# true if an opponent lifted the ball and it has not landed yet
+func lift_blocks(player_name: String) -> bool:
+	if _lifter == "" or player_name == _lifter:
+		return false
+	var lifter := get_node_or_null("../Players/" + _lifter)
+	var other := get_node_or_null("../Players/" + player_name)
+	return lifter != null and other != null and lifter.team_name() != other.team_name()
+
+
 # any player -> server: "I slid into the ball, give it to me"
 @rpc("any_peer", "call_local", "reliable")
 func request_tackle(direction: Vector3) -> void:
@@ -252,14 +283,28 @@ func request_tackle(direction: Vector3) -> void:
 	if sender == 0:
 		sender = 1
 	var player := get_node_or_null("../Players/%d" % sender) as Node3D
+	_apply_tackle(player, direction)
+
+
+# host only: an AI player's slide
+func bot_tackle(player: Node3D, direction: Vector3) -> void:
+	if multiplayer.is_server():
+		_apply_tackle(player, direction)
+
+
+func _apply_tackle(player: Node3D, direction: Vector3) -> void:
 	if player == null or player.global_position.distance_to(global_position) > 3.2:
 		return
+	if lift_blocks(str(player.name)):
+		return
+	_lifter = ""
 	direction.y = 0.0
 	if direction.length() < 0.001:
 		return
 	sleeping = false
 	linear_velocity = direction.normalized() * 9.0
 	_no_dribble = 0.35
+	_dribbler = ""
 	_steer_owner = 0
 	_spin = 0.0
 	angular_velocity = Vector3.ZERO
@@ -270,7 +315,9 @@ func request_tackle(direction: Vector3) -> void:
 
 # server -> everyone: where the ball is
 @rpc("authority", "call_remote", "unreliable_ordered")
-func _sync_state(pos: Vector3, rot: Quaternion) -> void:
+func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: String = "") -> void:
+	_dribbler = holder
+	_lifter = lifter
 	_target_pos = pos
 	_target_rot = rot
 
@@ -304,7 +351,7 @@ func bot_kick(player: Node3D, direction: Vector3, power: float, curve: float = 0
 
 
 func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, curve: float) -> void:
-	if player == null:
+	if player == null or not can_play(str(player.name)):
 		return
 	if player.global_position.distance_to(global_position) > SERVER_KICK_RANGE:
 		return
@@ -328,6 +375,7 @@ func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, 
 	_lob_air = dir.y > 0.5
 	_last_vel = linear_velocity
 	_no_dribble = 0.45
+	_lifter = ""
 	_dribbler = ""
 	_steer_owner = sender
 	_steer_left = STEER_TIME
@@ -372,7 +420,7 @@ func request_lift() -> void:
 	if sender == 0:
 		sender = 1
 	var player := get_node_or_null("../Players/%d" % sender) as Node3D
-	if player == null:
+	if player == null or not can_play(str(player.name)):
 		return
 	var off := global_position - player.global_position
 	var height := off.y
@@ -390,6 +438,8 @@ func request_lift() -> void:
 	_steer_owner = 0
 	_lob_air = false
 	_lift_cd = 0.3
+	_lifter = str(player.name)
+	_lift_guard = LIFT_GUARD_MAX
 	_last_vel = linear_velocity
 	_sound_cooldown = 0.2
 	_play_sound.rpc("kick", 0.45)
@@ -408,6 +458,7 @@ func _on_body_entered(body: Node) -> void:
 
 
 func reset_ball() -> void:
+	_lifter = ""
 	_steer_owner = 0
 	_lob_air = false
 	_dribbler = ""

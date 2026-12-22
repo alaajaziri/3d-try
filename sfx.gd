@@ -1,5 +1,5 @@
 extends Node
-# All sounds are generated in code, so no audio files are needed. M = mute.
+# Sounds are generated in code, except the grass footstep (mp3). M = mute.
 
 const RATE := 22050
 var streams := {}
@@ -11,7 +11,7 @@ func _ready() -> void:
 	rng.seed = 7
 	streams["kick"] = _make(0.22, func(t): return sin(TAU * (65.0 * t + 4.0 * (1.0 - exp(-t * 30.0)))) * exp(-t * 18.0) + rng.randf_range(-0.5, 0.5) * exp(-t * 90.0))
 	streams["bounce"] = _make(0.16, func(t): return sin(TAU * 140.0 * t) * exp(-t * 32.0) * 0.8)
-	streams["step"] = _make(0.12, func(t): return sin(TAU * 85.0 * t) * minf(t * 300.0, 1.0) * exp(-t * 55.0) * 0.3)
+	streams["step"] = preload("res://joentnt-walk-on-grass-1-291984.mp3")
 	streams["slide"] = _make(0.3, func(t): return sin(TAU * (110.0 * t - 100.0 * t * t)) * minf(t * 80.0, 1.0) * exp(-t * 12.0) * 0.4)
 	streams["whistle"] = _make(0.8, func(t): return sin(TAU * 2350.0 * t + 2.5 * sin(TAU * 28.0 * t)) * 0.3 * minf(t * 40.0, 1.0) * minf((0.8 - t) * 12.0, 1.0))
 	# hard shot: deep thump + sharp crack
@@ -35,10 +35,10 @@ func _make(length: float, f: Callable) -> AudioStreamWAV:
 	return s
 
 
-func play(sound: String) -> void:
+func play(sound: String, volume_db := -8.0) -> void:
 	var p := AudioStreamPlayer.new()
 	p.stream = streams[sound]
-	p.volume_db = -8.0
+	p.volume_db = volume_db
 	p.finished.connect(p.queue_free)
 	add_child(p)
 	p.play()
@@ -69,7 +69,10 @@ func _process(_delta: float) -> void:
 			s[1] += moved
 		if s[1] > 2.6:
 			s[1] = 0.0
-			play_at("step", pos, 0.18)
+			if player.is_multiplayer_authority() and not player.is_bot:
+				play("step", linear_to_db(0.05 * 5.0))  # own steps: centered
+			else:
+				play_at("step", pos, 0.1)
 		s[0] = pos
 		alive[player.name] = s
 	steps = alive

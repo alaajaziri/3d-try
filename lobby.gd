@@ -2,6 +2,7 @@ extends Node
 # Pre-match team select. The host owns the list of teams and sends it to everyone.
 
 const GLASS := preload("res://glass_ui.gd")
+const DAY_NIGHT := preload("res://day_night.gd")
 const MAX_PER_TEAM := 4   # 4 per team, empty spots are filled with AI players
 const BLUE := Color(0.33, 0.55, 0.92)
 const ORANGE := Color(0.96, 0.58, 0.28)
@@ -24,6 +25,7 @@ var lists := {}
 var join_buttons := {}
 var column_counts := {}   # team -> Label showing "1 / 4"
 var hint: Label
+var sky_buttons: Array = []   # [DAY, NIGHT]
 var start_button: Control
 var balance_button: Control
 var change_button: Control
@@ -49,7 +51,7 @@ func _build_ui() -> void:
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	# a faint lavender veil so the glass cards read well over the arena
 	var veil := ColorRect.new()
-	veil.color = Color(0.55, 0.5, 0.82, 0.14)
+	veil.color = Color(0.42, 0.22, 0.34, 0.16)
 	veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(veil)
 	veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -60,14 +62,16 @@ func _build_ui() -> void:
 	box.add_theme_constant_override("separation", 14)
 	center.add_child(box)
 
-	box.add_child(GLASS.IconRect.new("moon", 30.0, Color(1, 1, 1, 0.95)))
+	box.add_child(GLASS.IconRect.new("ball", 40.0, GLASS.Pastel.NAVY))
 	var heading := GLASS.Pastel.label("CHOOSE YOUR TEAM", 46, Color.WHITE, 800, 1, HORIZONTAL_ALIGNMENT_CENTER)
-	heading.add_theme_color_override("font_shadow_color", Color(0.35, 0.25, 0.6, 0.45))
+	heading.add_theme_color_override("font_shadow_color", Color(0.42, 0.22, 0.34, 0.45))
 	heading.add_theme_constant_override("shadow_offset_y", 3)
+	heading.add_theme_color_override("font_outline_color", GLASS.Pastel.NAVY)
+	heading.add_theme_constant_override("outline_size", 10)
 	box.add_child(heading)
 	var info := GLASS.Pastel.label(_info_text(), 15, Color(1, 1, 1, 0.9), 600, 2, HORIZONTAL_ALIGNMENT_CENTER)
 	info.name = "Info"
-	info.add_theme_color_override("font_shadow_color", Color(0.35, 0.25, 0.6, 0.4))
+	info.add_theme_color_override("font_shadow_color", Color(0.42, 0.22, 0.34, 0.4))
 	info.add_theme_constant_override("shadow_offset_y", 2)
 	box.add_child(info)
 	box.add_child(Control.new())   # a little breathing room above the cards
@@ -81,9 +85,21 @@ func _build_ui() -> void:
 	_column(row, "orange", "ORANGE TEAM", ORANGE, "JOIN ORANGE")
 
 	hint = GLASS.Pastel.label("", 15, Color(1, 1, 1, 0.92), 600, 0, HORIZONTAL_ALIGNMENT_CENTER)
-	hint.add_theme_color_override("font_shadow_color", Color(0.35, 0.25, 0.6, 0.45))
+	hint.add_theme_color_override("font_shadow_color", Color(0.42, 0.22, 0.34, 0.45))
 	hint.add_theme_constant_override("shadow_offset_y", 2)
+	hint.add_theme_color_override("font_outline_color", GLASS.Pastel.NAVY)
+	hint.add_theme_constant_override("outline_size", 6)
 	box.add_child(hint)
+	var sky_row := HBoxContainer.new()
+	sky_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	sky_row.add_theme_constant_override("separation", 12)
+	box.add_child(sky_row)
+	for night_choice in [false, true]:
+		var choice := GLASS.PillButton.new("NIGHT" if night_choice else "DAY", "outline", 17)
+		choice.custom_minimum_size = Vector2(160, 50)
+		choice.pressed.connect(func(): DAY_NIGHT.is_night = night_choice)
+		sky_row.add_child(choice)
+		sky_buttons.append(choice)
 	var bottom := HBoxContainer.new()
 	bottom.alignment = BoxContainer.ALIGNMENT_CENTER
 	bottom.add_theme_constant_override("separation", 16)
@@ -107,8 +123,8 @@ func _build_ui() -> void:
 	change_button.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	change_button.offset_left = -120
 	change_button.offset_right = 120
-	change_button.offset_top = -190
-	change_button.offset_bottom = -136
+	change_button.offset_top = -250   # above PLAY AGAIN, not on top of it
+	change_button.offset_bottom = -194
 
 
 func _info_text() -> String:
@@ -483,4 +499,10 @@ func _kickoff() -> void:
 
 
 func _process(_delta: float) -> void:
+	# the chosen sky is the highlighted one
+	for i in sky_buttons.size():
+		var kind := "primary" if int(DAY_NIGHT.is_night) == i else "outline"
+		if sky_buttons[i].kind != kind:
+			sky_buttons[i].kind = kind
+			sky_buttons[i].queue_redraw()
 	extra_layer.visible = started and main.match_over and multiplayer.is_server() and not layer.visible

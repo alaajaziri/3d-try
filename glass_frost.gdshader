@@ -22,29 +22,17 @@ float sd_box(vec2 p, vec2 half_size, float r) {
 void fragment() {
 	vec2 p = (UV - 0.5) * rect_size;
 	vec2 hs = rect_size * 0.5 - vec2(pad);
-	float rr = min(radius, min(hs.x, hs.y));
-	float d = sd_box(p, hs, rr);
-	float shape = 1.0 - smoothstep(-0.75, 0.75, d);
-
-	float ds = sd_box(p - vec2(0.0, shadow_dy), hs, rr);
-	float sh = exp(-max(ds, 0.0) / (pad * 0.3)) * shadow_color.a * (1.0 - shape);
-
-	vec2 px = SCREEN_PIXEL_SIZE * exp2(blur_lod) * 0.75;
-	vec3 bg = textureLod(screen_tex, SCREEN_UV, blur_lod).rgb * 0.4;
-	bg += textureLod(screen_tex, SCREEN_UV + vec2(px.x, px.y), blur_lod).rgb * 0.15;
-	bg += textureLod(screen_tex, SCREEN_UV + vec2(-px.x, px.y), blur_lod).rgb * 0.15;
-	bg += textureLod(screen_tex, SCREEN_UV + vec2(px.x, -px.y), blur_lod).rgb * 0.15;
-	bg += textureLod(screen_tex, SCREEN_UV + vec2(-px.x, -px.y), blur_lod).rgb * 0.15;
-
+	float rr = min(16.0, min(hs.x, hs.y));
+	float face = 1.0 - smoothstep(-0.75, 0.75, sd_box(p, hs, rr));
+	float lip = 1.0 - smoothstep(-0.75, 0.75, sd_box(p - vec2(0.0, 9.0), hs, rr));
+	float ds = sd_box(p - vec2(0.0, 18.0), hs, rr);
+	float shade = exp(-max(ds, 0.0) / (pad * 0.25)) * 0.22;
+	vec3 base = mix(vec3(1.0, 0.94, 0.86), tint.rgb, tint.r + tint.g + tint.b > 2.95 ? 0.0 : 0.55);
 	float vy = clamp((p.y + hs.y) / max(2.0 * hs.y, 1.0), 0.0, 1.0);
-	vec4 t = mix(tint, tint_bottom, vy);
-	vec3 col = mix(bg, t.rgb, t.a);
-
-	float ring = smoothstep(-border_width - 0.75, -border_width + 0.5, d) * shape;
-	col = mix(col, border_color.rgb, ring * border_color.a);
-	col += vec3(0.07) * (1.0 - smoothstep(0.0, 0.35, vy)) * shape;
-
-	float a = shape + sh;
-	vec3 rgb = (col * shape + shadow_color.rgb * sh) / max(a, 0.0001);
-	COLOR = vec4(rgb, clamp(a, 0.0, 1.0));
+	base = mix(base, base * vec3(1.0, 0.92, 0.86), vy);
+	float rim = smoothstep(-4.0, -3.0, sd_box(p, hs, rr)) * face;
+	base = mix(base, vec3(1.0, 0.98, 0.93), rim);
+	vec3 col = mix(vec3(0.42, 0.22, 0.34), vec3(0.70, 0.40, 0.50), lip);
+	col = mix(col, base, face);
+	COLOR = vec4(col, max(max(face, lip), shade));
 }

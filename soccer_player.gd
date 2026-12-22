@@ -10,6 +10,7 @@ const BOT_SPRINT_SPEED := 12.2
 const SETTINGS_PATH := "user://player_settings.cfg"
 const DEFAULT_SENSITIVITY := 0.2
 const DEFAULT_VOLUME := 1.0
+const DEFAULT_FOV := 80.0
 
 @export var speed := 8.1
 @export var sprint_speed := 13.5
@@ -55,6 +56,7 @@ var slide_left := 0.0
 var slide_cooldown := 0.0
 var slide_dir := Vector3.ZERO
 var slide_hit := false
+var in_tunnel := false         # a bot still walking out of the ready room
 var is_bot := false             # AI player, named bot_<team>_<number>, driven by the host
 var bot_brain: Node
 var name_tag: Label3D           # floating name above the player (not shown for yourself)
@@ -68,6 +70,9 @@ var _settings_open := false
 var _settings_overlay: Control
 var _sensitivity_value: Label
 var _volume_value: Label
+var _fov_value: Label
+var base_fov := DEFAULT_FOV
+var _bot_slide_cd := 0.0
 var _master_bus := 0
 
 
@@ -98,6 +103,7 @@ func _ready() -> void:
 	elif is_multiplayer_authority():
 		camera.current = true
 		_load_local_settings()
+		camera.fov = base_fov
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		_build_stamina_bar()
 		_build_settings_menu()
@@ -180,6 +186,7 @@ func apply_name() -> void:
 
 
 func _place_at_kickoff() -> void:
+	in_tunnel = false
 	var id := str(name).to_int()
 	var teams := _teams()
 	var team: String = team_name() if is_bot else teams.get(id, "blue")
@@ -219,13 +226,18 @@ func _in_prematch() -> bool:
 
 # Ready room: everybody spawns facing the portal (-Z), in rows of 6.
 func _place_in_room() -> void:
+	var room_offset: Vector3
 	if is_bot:
-		_place_at_kickoff()   # bots wait on the pitch, not in the ready room
-		return
-	var ids := _teams().keys()
-	ids.sort()
-	var idx := maxi(ids.find(str(name).to_int()), 0)
-	var room_offset := Vector3(-0.4 + float(idx % 2) * 0.8, 0.2, 2.6 - floorf(idx / 2.0) * 1.2)
+		# bots line the sides: blue on the left, orange on the right, the aisle stays clear
+		var row := int(str(name).get_slice("_", 2)) - 1
+		var side := 1.0 if team_name() == "orange" else -1.0
+		room_offset = Vector3(side * 1.35, 0.2, 1.2 - row * 0.85)
+		in_tunnel = true
+	else:
+		var ids := _teams().keys()
+		ids.sort()
+		var idx := maxi(ids.find(str(name).to_int()), 0) % 12
+		room_offset = Vector3(-0.9 + float(idx % 3) * 0.9, 0.2, 2.8 + floorf(idx / 3.0) * 0.7)
 	position = ROOM_ORIGIN + Basis(Vector3.UP, ROOM_ROTATION_Y) * room_offset
 	rotation.y = ROOM_ROTATION_Y
 
@@ -316,6 +328,7 @@ func _load_local_settings() -> void:
 	if error != OK and error != ERR_FILE_NOT_FOUND:
 		push_error("Could not load player settings: %s" % error_string(error))
 	sensitivity = clampf(float(config.get_value("controls", "sensitivity", DEFAULT_SENSITIVITY)), 0.05, 1.0)
+	base_fov = clampf(float(config.get_value("video", "fov", DEFAULT_FOV)), 60.0, 110.0)
 	var volume := clampf(float(config.get_value("audio", "volume", DEFAULT_VOLUME)), 0.0, 1.0)
 	_set_master_volume(volume)
 
@@ -324,6 +337,7 @@ func _save_local_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("controls", "sensitivity", sensitivity)
 	config.set_value("audio", "volume", db_to_linear(AudioServer.get_bus_volume_db(_master_bus)))
+	config.set_value("video", "fov", base_fov)
 	var error := config.save(SETTINGS_PATH)
 	if error != OK:
 		push_error("Could not save player settings: %s" % error_string(error))
@@ -419,6 +433,25 @@ func _build_settings_menu() -> void:
 	content.add_child(volume_slider)
 	_update_volume_label(volume_slider.value)
 
+	var fov_row := HBoxContainer.new()
+	content.add_child(fov_row)
+	var fov_label := Label.new()
+	fov_label.text = "Field of view"
+	fov_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fov_row.add_child(fov_label)
+	_fov_value = Label.new()
+	_fov_value.text = "%d" % roundi(base_fov)
+	fov_row.add_child(_fov_value)
+
+	var fov_slider := HSlider.new()
+	fov_slider.min_value = 60.0
+	fov_slider.max_value = 110.0
+	fov_slider.step = 1.0
+	fov_slider.value = base_fov
+	fov_slider.custom_minimum_size.x = 400
+	fov_slider.value_changed.connect(_on_fov_changed)
+	content.add_child(fov_slider)
+
 	var resume := Button.new()
 	resume.text = "RESUME  [ESC]"
 	resume.theme_type_variation = "PrimaryButton"
@@ -460,6 +493,13 @@ func _on_volume_changed(value: float) -> void:
 	_save_local_settings()
 
 
+func _on_fov_changed(value: float) -> void:
+	base_fov = value
+	camera.fov = value
+	_fov_value.text = "%d" % roundi(value)
+	_save_local_settings()
+
+
 func _open_settings_menu() -> void:
 	_settings_open = true
 	_settings_overlay.show()
@@ -472,13 +512,14 @@ func _open_settings_menu() -> void:
 func _close_settings_menu() -> void:
 	_settings_open = false
 	_settings_overlay.hide()
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if not get_tree().current_scene.match_over:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _pass_request_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(1, 1, 1, 0.78)
-	style.border_color = Color(0.52, 0.93, 0.8, 1.0)
+	style.bg_color = Color(1.0, 0.94, 0.86)
+	style.border_color = Color(0.70, 0.40, 0.50)
 	style.set_border_width_all(2)
 	style.set_corner_radius_all(18)
 	style.set_content_margin_all(10)
@@ -487,7 +528,7 @@ func _pass_request_style() -> StyleBoxFlat:
 
 func _pass_request_key_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.6, 0.95, 0.82)
+	style.bg_color = Color(1.0, 0.72, 0.30)
 	style.set_corner_radius_all(9)
 	style.set_content_margin_all(6)
 	return style
@@ -547,7 +588,7 @@ func _lift() -> void:
 	if not _match_is_active():
 		return
 	var ball = get_node_or_null("../../Ball")
-	if ball == null or ball.global_position.distance_to(global_position) > KICK_RANGE:
+	if ball == null or ball.global_position.distance_to(global_position) > KICK_RANGE or not ball.can_play(str(name)):
 		return
 	ball.request_lift.rpc_id(1)
 
@@ -607,6 +648,10 @@ func _try_steal() -> void:
 
 
 func _build_body(id: int) -> void:
+	# layer 2 = player bodies: collide with the world (1) and with other players and bots (2)
+	collision_mask = 3
+	# don't get carried along when standing on someone
+	platform_floor_layers = 1
 	var collision := CollisionShape3D.new()
 	var capsule := CapsuleShape3D.new()
 	capsule.radius = 0.4
@@ -674,6 +719,9 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector3.ZERO
 		move_and_slide()
 		return
+	# no stamina bar behind the end-of-match buttons
+	if stamina_tab != null:
+		stamina_tab.visible = _match_is_active()
 	if not _match_is_active():
 		_stop_steer()
 		_cancel_charge()
@@ -740,7 +788,7 @@ func _physics_process(delta: float) -> void:
 
 	head.position.y = lerpf(head.position.y, 0.75 if slide_left > 0.0 else 1.6, 1.0 - exp(-12.0 * delta))
 	# the view pulls in while you charge a shot, then punches out when you let go
-	var fov_target := 87.0 if sprinting else 80.0
+	var fov_target := base_fov + (7.0 if sprinting else 0.0)
 	if charging:
 		fov_target -= 5.0 * charge
 	fov_target += punch * 6.0
@@ -786,7 +834,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	# first click after Esc just gives the mouse back to the game
-	if event is InputEventMouseButton and event.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+	if event is InputEventMouseButton and event.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not get_tree().current_scene.match_over:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
 	if not _match_is_active():
@@ -823,7 +871,7 @@ func _kick(up_amount: float, power: float) -> bool:
 	var ball = get_node_or_null("../../Ball")
 	if ball == null:
 		return false
-	if ball.global_position.distance_to(global_position) > KICK_RANGE:
+	if ball.global_position.distance_to(global_position) > KICK_RANGE or not ball.can_play(str(name)):
 		return false
 	var forward := -global_transform.basis.z
 	forward.y = 0.0
@@ -854,13 +902,22 @@ func _bot_physics(delta: float) -> void:
 	var playing: bool = session != null and bool(session.get("match_active")) and not bool(session.get("goal_locked"))
 	var dir := Vector3.ZERO
 	var sprinting := false
-	if bot_brain != null:
+	if in_tunnel and global_position.x < 19.5:
+		in_tunnel = false
+	if in_tunnel and playing:
+		# head for the middle of the gate, then out onto the pitch
+		dir = Vector3(-1.0, 0.0, clampf(-global_position.z * 1.5, -1.5, 1.5)).normalized()
+		rotation.y = atan2(-dir.x, -dir.z)
+	elif bot_brain != null:
 		if playing:
 			bot_brain.update(delta)
 			dir = bot_brain.move_dir
 			sprinting = bot_brain.want_sprint and not exhausted and dir.length() > 0.2
 		else:
 			bot_brain.stop()
+	_bot_slide_cd -= delta
+	if playing and not in_tunnel:
+		_bot_try_slide()
 	if sprinting:
 		stamina -= SPRINT_COST * delta
 		regen_delay = 0.8
@@ -879,4 +936,46 @@ func _bot_physics(delta: float) -> void:
 	var blend := 1.0 - exp(-accel * delta)
 	velocity.x = lerpf(velocity.x, dir.x * target_speed, blend)
 	velocity.z = lerpf(velocity.z, dir.z * target_speed, blend)
+	if slide_left > 0.0:
+		slide_left -= delta
+		var t := clampf(slide_left / SLIDE_TIME, 0.0, 1.0)
+		velocity.x = slide_dir.x * lerpf(4.0, SLIDE_SPEED, t)
+		velocity.z = slide_dir.z * lerpf(4.0, SLIDE_SPEED, t)
+		_bot_slide_hit()
 	move_and_slide()
+
+
+# bots slide when an opponent controls the ball close by
+func _bot_try_slide() -> void:
+	var ball = get_node_or_null("../../Ball")
+	if ball == null or slide_left > 0.0 or _bot_slide_cd > 0.0 or stamina < SLIDE_COST or not is_on_floor():
+		return
+	if ball.can_play(str(name)) or ball.lift_blocks(str(name)) or ball._dribbler == "":
+		return
+	var holder := get_parent().get_node_or_null(NodePath(ball._dribbler))
+	if holder == null or holder.team_name() == team_name():
+		return
+	var off: Vector3 = ball.global_position - global_position
+	off.y = 0.0
+	if off.length() > 3.2 or off.length() < 0.01:
+		return
+	stamina -= SLIDE_COST
+	regen_delay = 0.8
+	slide_left = SLIDE_TIME
+	slide_hit = false
+	slide_dir = off.normalized()
+	rotation.y = atan2(-slide_dir.x, -slide_dir.z)
+	_bot_slide_cd = randf_range(2.0, 3.5)   # not every time, so you can dodge them
+	_show_slide.rpc()
+
+
+func _bot_slide_hit() -> void:
+	var ball = get_node_or_null("../../Ball")
+	if ball == null or slide_hit:
+		return
+	var off: Vector3 = ball.global_position - global_position
+	var height := off.y
+	off.y = 0.0
+	if off.length() < 1.9 and height < 1.3 and off.dot(slide_dir) > -0.3:
+		slide_hit = true
+		ball.bot_tackle(self, slide_dir)

@@ -4,18 +4,20 @@ extends RefCounted
 
 
 class Pastel:
-	const NAVY := Color(0.15, 0.18, 0.36)
-	const MUTED := Color(0.42, 0.45, 0.62)
-	const SOFT := Color(0.56, 0.58, 0.74)
+	const NAVY := Color(0.29, 0.16, 0.28)
+	const MUTED := Color(0.54, 0.36, 0.46)
+	const SOFT := Color(0.68, 0.5, 0.56)
 	const BLUE := Color(0.33, 0.55, 0.92)
 	const BLUE_DEEP := Color(0.2, 0.4, 0.78)
 	const ORANGE := Color(0.96, 0.58, 0.28)
 	const ORANGE_DEEP := Color(0.86, 0.43, 0.15)
-	const MINT := Color(0.52, 0.93, 0.8)
-	const TEAL := Color(0.35, 0.82, 0.8)
-	const CORAL := Color(0.92, 0.36, 0.34)
-	const AQUA := Color(0.68, 0.93, 0.96)
-	const LILAC := Color(0.85, 0.79, 0.98)
+	const MINT := Color(0.72, 0.78, 0.3)
+	const TEAL := Color(0.6, 0.68, 0.22)
+	const CORAL := Color(0.89, 0.33, 0.28)
+	const AQUA := Color(1.0, 0.79, 0.34)
+	const LILAC := Color(1.0, 0.64, 0.36)
+	const CREAM := Color(1.0, 0.94, 0.86)
+	const LIP := Color(0.70, 0.40, 0.50)
 	const GOLD := Color(1.0, 0.77, 0.3)
 
 	static var _fonts := {}
@@ -26,7 +28,7 @@ class Pastel:
 		if _fonts.has(key):
 			return _fonts[key]
 		var sys := SystemFont.new()
-		sys.font_names = PackedStringArray(["Outfit", "Poppins", "Nunito", "Segoe UI Variable Display", "Segoe UI", "Arial"])
+		sys.font_names = PackedStringArray(["Fredoka", "Baloo 2", "Arial Rounded MT Bold", "Nunito", "Segoe UI Variable Display", "Segoe UI", "Arial"])
 		sys.font_weight = weight
 		var fv := FontVariation.new()
 		fv.base_font = sys
@@ -81,15 +83,28 @@ class Pastel:
 		ci.draw_polyline(pts, color, width, true)
 
 	static func rounded_poly(pts: PackedVector2Array, radius: float) -> PackedVector2Array:
-		# Rounds the corners of a simple polygon (outside corners first, then inside ones).
-		var a := Geometry2D.offset_polygon(pts, -radius, Geometry2D.JOIN_ROUND)
-		if a.is_empty():
-			return pts
-		var b := Geometry2D.offset_polygon(a[0], radius * 2.0, Geometry2D.JOIN_ROUND)
-		if b.is_empty():
-			return a[0]
-		var c := Geometry2D.offset_polygon(b[0], -radius, Geometry2D.JOIN_ROUND)
-		return c[0] if not c.is_empty() else b[0]
+		# Rounds every corner of a simple polygon with a short arc (outside and inside corners).
+		# Done by hand: Geometry2D's round joins made thousands of points and froze the game.
+		var out := PackedVector2Array()
+		var n := pts.size()
+		for i in n:
+			var p := pts[i]
+			var to_prev := pts[(i + n - 1) % n] - p
+			var to_next := pts[(i + 1) % n] - p
+			var u := to_prev.normalized()
+			var v := to_next.normalized()
+			var half := acos(clampf(u.dot(v), -1.0, 1.0)) * 0.5
+			if half < 0.01 or half > PI * 0.5 - 0.01:
+				out.append(p)
+				continue
+			var d := minf(radius / tan(half), minf(to_prev.length(), to_next.length()) * 0.5)
+			var r := d * tan(half)
+			var centre := p + (u + v).normalized() * (r / sin(half))
+			var from := (p + u * d - centre).angle()
+			var sweep := wrapf((p + v * d - centre).angle() - from, -PI, PI)
+			for k in 7:
+				out.append(centre + Vector2.from_angle(from + sweep * k / 6.0) * r)
+		return out
 
 	static func draw_icon(ci: CanvasItem, kind: String, c: Vector2, s: float, col: Color, col2: Color = Color(1, 1, 1)) -> void:
 		match kind:
@@ -250,60 +265,38 @@ class PillButton extends Control:
 			accept_event()
 
 	func _draw() -> void:
-		var r := Rect2(Vector2.ZERO, size)
-		if down and not disabled:
-			r = r.grow(-1.5)
-		var rad := r.size.y * 0.5
-		var fade := 0.45 if disabled else 1.0
-		var c0 := Color(1, 1, 1, 0.0)
-		var c1 := c0
+		var lip := 0.0 if kind == "text" else 6.0
+		var push := 4.0 if down and not disabled else 0.0
+		var r := Rect2(Vector2(0, push), size - Vector2(0, lip))
+		var rad := 12.0
+		var fade := 0.5 if disabled else 1.0
+		var face := Pastel.CREAM
+		var edge := Pastel.LIP
 		var tc := Pastel.NAVY
-		var border := Color(1, 1, 1, 0.9)
-		var glow := false
 		match kind:
 			"primary":
-				c0 = Pastel.AQUA
-				c1 = Pastel.LILAC
-				glow = true
+				face = Color(1.0, 0.72, 0.30)
+				edge = Color(0.78, 0.40, 0.22)
 			"mint":
-				c0 = Color(0.6, 0.95, 0.82)
-				c1 = Color(0.45, 0.88, 0.8)
-				tc = Color(0.06, 0.3, 0.27)
-				glow = true
+				face = Color(0.74, 0.79, 0.32)
+				edge = Color(0.47, 0.52, 0.16)
 			"blue":
-				c0 = Color(0.76, 0.92, 1.0)
-				c1 = Color(0.8, 0.84, 1.0)
-				tc = Pastel.BLUE_DEEP
-				glow = true
+				face = Color(0.55, 0.72, 0.96)
+				edge = Color(0.28, 0.43, 0.72)
 			"orange":
-				c0 = Color(1.0, 0.88, 0.76)
-				c1 = Color(1.0, 0.82, 0.84)
-				tc = Pastel.ORANGE_DEEP
-				glow = true
-			"outline":
-				c0 = Color(1, 1, 1, 0.22)
-				c1 = c0
-			"text":
-				border = Color(1, 1, 1, 0.0)
+				face = Color(1.0, 0.66, 0.34)
+				edge = Color(0.74, 0.39, 0.16)
 		if text_color.a > 0.0:
 			tc = text_color
 		if hovered and not disabled:
-			c0 = c0.lerp(Color(1, 1, 1, maxf(c0.a, 0.5)), 0.28)
-			c1 = c1.lerp(Color(1, 1, 1, maxf(c1.a, 0.5)), 0.28)
-		c0.a *= fade
-		c1.a *= fade
+			face = face.lightened(0.18)
+		face.a = fade
+		edge.a = fade
 		tc.a *= fade
-		border.a *= fade
-		if glow:
-			for i in range(4):
-				var g := float(i) * 3.0
-				Pastel.fill_round(self, Rect2(r.position + Vector2(0, 6.0), r.size).grow(g), rad + g, Color(c0.r * 0.85, c0.g * 0.85, c0.b * 0.95, 0.07 * fade))
-		if c0.a > 0.0:
-			Pastel.fill_round(self, r, rad, c0, c1, true)
-			if glow:
-				Pastel.fill_round(self, Rect2(r.position + Vector2(rad * 0.5, 2.0), Vector2(r.size.x - rad, r.size.y * 0.42)), rad * 0.6, Color(1, 1, 1, 0.22 * fade), Color(1, 1, 1, 0.0), true, true)
-		if border.a > 0.0:
-			Pastel.stroke_round(self, r, rad, border, 1.6)
+		if kind != "text":
+			Pastel.fill_round(self, Rect2(Vector2(0, lip), size - Vector2(0, lip)), rad, edge)
+			Pastel.fill_round(self, r, rad, face)
+			Pastel.stroke_round(self, r.grow(-2.0), rad - 2.0, Color(1, 1, 1, 0.55 * fade), 2.0)
 		var f := Pastel.font(700, tracking)
 		var ts := f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
 		var icon_w := 0.0
@@ -354,8 +347,8 @@ class Selector extends Control:
 	func _draw() -> void:
 		var r := Rect2(Vector2.ZERO, size)
 		var lift := 0.12 if hover_side != 0 else 0.0
-		Pastel.fill_round(self, r, 24.0, Color(1, 1, 1, 0.62 + lift), Color(1, 1, 1, 0.42 + lift), true, true)
-		Pastel.stroke_round(self, r, 24.0, Color(1, 1, 1, 0.95), 1.6)
+		Pastel.fill_round(self, r, 12.0, Pastel.LIP)
+		Pastel.fill_round(self, Rect2(Vector2.ZERO, size - Vector2(0, 5)), 12.0, Pastel.CREAM.lightened(lift * 3.0))
 		var cf := Pastel.font(600, 3)
 		draw_string(cf, Vector2(0, size.y * 0.33), caption, HORIZONTAL_ALIGNMENT_CENTER, size.x, 15, Pastel.MUTED)
 		var vf := Pastel.font(700, 0)
@@ -387,13 +380,13 @@ class ScoreBoard extends Control:
 			Vector2(0, 0), Vector2(W, 0), Vector2(W - 30, 66), Vector2(W - 219, 66),
 			Vector2(W - 239, 126), Vector2(239, 126), Vector2(219, 66), Vector2(30, 66)]), 12.0)
 		blue_tab = Pastel.rounded_poly(PackedVector2Array([
-			Vector2(34, 18), Vector2(248, 18), Vector2(234, 84), Vector2(34, 84)]), 12.0)
+			Vector2(34, 9), Vector2(248, 9), Vector2(236, 56), Vector2(34, 56)]), 12.0)
 		orange_tab = Pastel.rounded_poly(PackedVector2Array([
-			Vector2(W - 248, 18), Vector2(W - 34, 18), Vector2(W - 34, 84), Vector2(W - 234, 84)]), 12.0)
-		blue_label = _text_label("0", 46, Pastel.BLUE_DEEP, Rect2(146, 18, 92, 66), 800)
-		orange_label = _text_label("0", 46, Pastel.ORANGE_DEEP, Rect2(W - 238, 18, 92, 66), 800)
-		_text_label("BLUE", 20, Pastel.BLUE, Rect2(40, 18, 110, 66), 700, 2)
-		_text_label("ORANGE", 20, Pastel.ORANGE, Rect2(W - 150, 18, 110, 66), 700, 2)
+			Vector2(W - 248, 9), Vector2(W - 34, 9), Vector2(W - 34, 56), Vector2(W - 236, 56)]), 12.0)
+		blue_label = _text_label("0", 46, Pastel.BLUE_DEEP, Rect2(146, 9, 92, 47), 800)
+		orange_label = _text_label("0", 46, Pastel.ORANGE_DEEP, Rect2(W - 238, 9, 92, 47), 800)
+		_text_label("BLUE", 20, Pastel.BLUE, Rect2(40, 9, 110, 47), 700, 2)
+		_text_label("ORANGE", 20, Pastel.ORANGE, Rect2(W - 150, 9, 110, 47), 700, 2)
 		clock_label = _text_label("00:00", 44, Pastel.NAVY, Rect2(226, 20, W - 452, 58), 800)
 		rule_label = _text_label("", 15, Pastel.MUTED, Rect2(226, 74, W - 452, 24), 600, 2)
 
@@ -408,15 +401,18 @@ class ScoreBoard extends Control:
 	func _draw() -> void:
 		for i in range(4):
 			var g := float(i) * 3.0
-			var grown := Geometry2D.offset_polygon(outline, g, Geometry2D.JOIN_ROUND)
+			var grown := Geometry2D.offset_polygon(outline, g, Geometry2D.JOIN_MITER)
 			if not grown.is_empty():
 				draw_colored_polygon(grown[0], Color(0.45, 0.35, 0.7, 0.05))
-		draw_colored_polygon(outline, Color(1, 1, 1, 0.78))
+		draw_set_transform(Vector2(0, 6))
+		draw_colored_polygon(outline, Pastel.LIP)
+		draw_set_transform(Vector2.ZERO)
+		draw_colored_polygon(outline, Pastel.CREAM)
 		var closed := outline.duplicate()
 		closed.append(outline[0])
 		draw_polyline(closed, Color.WHITE, 2.5, true)
-		draw_colored_polygon(blue_tab, Color(0.7, 0.85, 1.0, 0.9))
-		draw_colored_polygon(orange_tab, Color(1.0, 0.85, 0.74, 0.91))
+		draw_colored_polygon(blue_tab, Color(0.62, 0.77, 0.98))
+		draw_colored_polygon(orange_tab, Color(1.0, 0.74, 0.48))
 		var bc := blue_tab.duplicate()
 		bc.append(blue_tab[0])
 		draw_polyline(bc, Color.WHITE, 1.9, true)
@@ -426,7 +422,7 @@ class ScoreBoard extends Control:
 		var mx := W * 0.5
 		draw_line(Vector2(mx - 54, 112), Vector2(mx - 20, 112), Color(0.6, 0.62, 0.8, 0.55), 2.0, true)
 		draw_line(Vector2(mx + 20, 112), Vector2(mx + 54, 112), Color(0.6, 0.62, 0.8, 0.55), 2.0, true)
-		Pastel.draw_icon(self, "moon", Vector2(mx - 2, 112), 7.0, Color(0.6, 0.62, 0.82))
+		Pastel.draw_icon(self, "ball", Vector2(mx, 112), 8.0, Pastel.NAVY)
 
 
 class StaminaTab extends Control:
@@ -469,7 +465,7 @@ class StaminaTab extends Control:
 
 	func _draw() -> void:
 		if trapezoid and not outline.is_empty():
-			draw_colored_polygon(outline, Color(1, 1, 1, 0.58))
+			draw_colored_polygon(outline, Pastel.CREAM)
 			var closed := outline.duplicate()
 			closed.append(outline[0])
 			draw_polyline(closed, Color(1, 1, 1, 0.95), 1.8, true)

@@ -1,5 +1,5 @@
 shader_type sky;
-// Sunset to night sky with a big moon. The clouds are the 3D ones built in main.gd.
+// Sunset to night sky. The moon and clouds are 3D objects built in main.gd.
 
 uniform vec3 sun_dir = vec3(0.931, 0.139, 0.339);
 uniform vec3 zenith_color : source_color = vec3(0.16, 0.17, 0.42);
@@ -11,15 +11,6 @@ uniform float night : hint_range(0.0, 1.0) = 0.0;   // 0 sunset, 1 night (set by
 
 float hash(vec3 p) {
 	return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-}
-
-float noise(vec3 p) {
-	vec3 i = floor(p);
-	vec3 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	float a = mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y);
-	float b = mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y);
-	return mix(a, b, f.z);
 }
 
 void sky() {
@@ -38,22 +29,6 @@ void sky() {
 	vec3 cell = floor(d * 220.0);
 	float star = step(0.9965, hash(cell)) * smoothstep(0.45, 0.1, length(fract(d * 220.0) - 0.5));
 	col += vec3(0.8, 0.85, 1.0) * star * smoothstep(0.35, 0.9, night) * smoothstep(0.02, 0.2, d.y);
-
-	// big moon: low, pale and peach at sunset; high, bright and cold at night
-	vec3 m = normalize(mix(vec3(-0.66, 0.27, 0.72), vec3(-0.52, 0.48, 0.72), night));
-	vec3 right = normalize(cross(m, vec3(0.0, 1.0, 0.0)));
-	vec3 up = cross(right, m);
-	float size = mix(0.15, 0.125, night);
-	vec2 uv = vec2(dot(d, right), dot(d, up)) / size;
-	float front = step(0.0, dot(d, m));
-	float r = length(uv);
-	float disc = smoothstep(1.0, 0.975, r) * front;
-	float craters = noise(vec3(uv * 2.6, 1.0)) * 0.65 + noise(vec3(uv * 7.0, 4.0)) * 0.35;
-	vec3 surface = mix(vec3(1.0, 0.74, 0.66), vec3(0.78, 0.85, 1.0), night);
-	surface *= 0.45 + 0.75 * smoothstep(0.25, 0.75, craters);
-	surface *= 1.0 - 0.25 * r * r;
-	col += mix(vec3(0.35, 0.18, 0.16), vec3(0.14, 0.20, 0.42), night) * exp(-max(r - 1.0, 0.0) * 2.4) * front * (1.0 - disc);
-	col = mix(col, surface * mix(0.95, 1.25, night), disc * mix(0.62, 1.0, night));
 
 	col = mix(mix(below_color, vec3(0.006, 0.008, 0.025), night), col, smoothstep(-0.12, 0.01, d.y));
 	COLOR = col;

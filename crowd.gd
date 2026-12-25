@@ -1,19 +1,30 @@
 extends Node3D
-# Low-poly crowd: stepped stands around the pitch with simple faceted spectators on them.
-# Same look as the floating island: flat-shaded triangles, vertex colours, no textures.
-# The stands are one mesh and every spectator is one MultiMesh, so the whole crowd is two
-# draw calls. Spectators sway in a vertex shader and jump / wave when cheer() is called.
+# Low-poly crowd: four stands around the pitch, each on its own floating chunk of land.
+# The land and stands are modelled in Blender (stands_blender/make_stands.py). Every
+# spectator is one MultiMesh; they sway in a vertex shader and jump when cheer() is called.
 
-const BASE_X := 1.7         # gap between the pitch edge and the first step on the long sides
-const BASE_Z := 3.9         # same at the goal ends (keeps clear of the nets)
-const ROWS := 3
+const SIDE_GAP := 10.0      # from the touch line to the front of the side stands
+const END_GAP := 6.5        # from the goal line to the front of the end stands (clear of the nets)
+const SIDE_LENGTH := 18.0
+const SIDE_CENTER := 18.0   # distance of each side stand from the halfway line
+const END_LENGTH := 22.0
+const CORNER_LENGTH := 12.0
+const CORNER_GAP := Vector2(4.5, 4.5)   # front of the corner stands, out from the pitch corner
+const HEIGHT := 5.0          # how high the stand islands float above the pitch
+const ROWS := 3             # ROWS, STEP_DEPTH and STEP_RISE match make_stands.py
 const STEP_DEPTH := 1.05    # how far each row steps back
 const STEP_RISE := 0.6      # how high each row steps up
 const SPACING := 0.95       # distance between spectators along a row
-const ARC_POINTS := 7       # points per rounded corner
-const GAP_HALF := 5.6       # no stand beside the ready room on the +X side
-const FLOOR_Y := -0.04      # top of the island
+const FLOOR_Y := -0.04      # top of the land
 const SEED := 4242
+
+const STAND_SIDE_BLUE := preload("res://models/stand_side_blue.glb")
+const STAND_SIDE_ORANGE := preload("res://models/stand_side_orange.glb")
+const STAND_END_BLUE := preload("res://models/stand_end_blue.glb")
+const STAND_END_ORANGE := preload("res://models/stand_end_orange.glb")
+
+const STAND_CORNER_BLUE := preload("res://models/stand_corner_blue.glb")
+const STAND_CORNER_ORANGE := preload("res://models/stand_corner_orange.glb")
 
 const BLUE := Color(0.35, 0.62, 1.0)      # same as the blue team in the HUD
 const ORANGE := Color(1.0, 0.6, 0.2)      # same as the orange team in the HUD
@@ -21,18 +32,10 @@ const NEUTRALS: Array[Color] = [
 	Color(0.96, 0.90, 0.80), Color(0.96, 0.56, 0.66), Color(0.62, 0.45, 0.82),
 	Color(0.98, 0.84, 0.45), Color(0.90, 0.92, 0.96), Color(0.30, 0.34, 0.50),
 ]
-const TREAD := Color(0.76, 0.73, 0.82)
-const RISER := Color(0.57, 0.56, 0.71)
-const BACK := Color(0.46, 0.46, 0.61)
 
 var _hw := 21.0
 var _hl := 35.0
-var _base: Array[Vector2] = []    # ring points before the offset
-var _dir: Array[Vector2] = []     # outward direction of each ring point
-var _link: Array[bool] = []       # true when the segment to the next point is part of the stand
-var _verts := PackedVector3Array()
-var _norms := PackedVector3Array()
-var _cols := PackedColorArray()
+var _stands: Array = []           # [transform, length] of every stand
 var _sv := PackedVector3Array()   # spectator mesh
 var _sn := PackedVector3Array()
 var _su := PackedVector2Array()
@@ -44,7 +47,6 @@ var _cheer_amount := 0.0
 func setup(pitch_w: float, pitch_l: float) -> void:
 	_hw = pitch_w / 2.0
 	_hl = pitch_l / 2.0
-	_build_path()
 	_build_stands()
 	_build_spectators()
 
@@ -66,124 +68,39 @@ func _set_cheer(value: float) -> void:
 	_crowd_material.set_shader_parameter("cheer", value)
 
 
-# ---------------------------------------------------------------- layout
-
-func _push(base: Vector2, dir: Vector2, link: bool = true) -> void:
-	_base.append(base)
-	_dir.append(dir)
-	_link.append(link)
-
-
-func _build_path() -> void:
-	# A closed loop around the pitch: four rounded corners joined by straight runs.
-	# A ring at distance t is base + dir * t, so every row shares the same point list.
-	_base.clear()
-	_dir.clear()
-	_link.clear()
-	var cx := _hw + BASE_X
-	var cz := _hl + BASE_Z
-	var centers: Array[Vector2] = [Vector2(cx, cz), Vector2(-cx, cz), Vector2(-cx, -cz), Vector2(cx, -cz)]
-	for c in range(4):
-		for i in range(ARC_POINTS):
-			var phi := (float(c) + float(i) / float(ARC_POINTS - 1)) * PI * 0.5
-			_push(centers[c], Vector2(cos(phi), sin(phi)))
-		if c == 3:
-			# +X side: the stand stops either side of the ready room
-			_push(Vector2(cx, -GAP_HALF), Vector2(1.0, 0.0), false)
-			_push(Vector2(cx, GAP_HALF), Vector2(1.0, 0.0), true)
-
-
-func _ring_point(i: int, t: float) -> Vector2:
-	return _base[i] + _dir[i] * t
-
-
-func _p3(p: Vector2, y: float) -> Vector3:
-	return Vector3(p.x, y, p.y)
-
-
 func _tint(c: Color, f: float) -> Color:
 	return Color(clampf(c.r * f, 0.0, 1.0), clampf(c.g * f, 0.0, 1.0), clampf(c.b * f, 0.0, 1.0))
 
 
 # ---------------------------------------------------------------- stands
 
-func _tri(a: Vector3, b: Vector3, c: Vector3, outward: Vector3, color: Color) -> void:
-	# Flat-shaded triangle, wound so the side pointing along `outward` is the front.
-	var n := (c - a).cross(b - a)
-	if n.length_squared() < 0.000001:
-		return   # collapsed triangle (the sharp inner corner of the first row)
-	if n.dot(outward) < 0.0:
-		var tmp := b
-		b = c
-		c = tmp
-		n = -n
-	n = n.normalized()
-	for p in [a, b, c]:
-		_verts.append(p)
-		_norms.append(n)
-		_cols.append(color)
-
-
-func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, outward: Vector3, color: Color) -> void:
-	_tri(a, b, c, outward, color)
-	_tri(a, c, d, outward, color)
+func _add_stand(scene: PackedScene, length: float, pos: Vector3, yaw: float) -> void:
+	# A stand's local +Z points away from the pitch.
+	var stand: Node3D = scene.instantiate()
+	stand.position = pos
+	stand.rotation.y = yaw
+	add_child(stand)
+	for mesh in stand.find_children("*", "MeshInstance3D", true, false):
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_stands.append([Transform3D(Basis(Vector3.UP, yaw), pos), length])
 
 
 func _build_stands() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = SEED
-	var n := _base.size()
-	for k in range(ROWS):
-		var t_in := float(k) * STEP_DEPTH
-		var t_out := t_in + STEP_DEPTH
-		var y0 := FLOOR_Y + float(k) * STEP_RISE
-		var y1 := y0 + STEP_RISE
-		for i in range(n):
-			if not _link[i]:
-				continue
-			var j := (i + 1) % n
-			var a_in := _ring_point(i, t_in)
-			var b_in := _ring_point(j, t_in)
-			var a_out := _ring_point(i, t_out)
-			var b_out := _ring_point(j, t_out)
-			var flat := (_dir[i] + _dir[j]).normalized()
-			var outward := Vector3(flat.x, 0.0, flat.y)
-			var shade := rng.randf_range(0.96, 1.04) * (1.0 if (i + k) % 2 == 0 else 0.94)   # faint banding
-			_quad(_p3(a_in, y1), _p3(b_in, y1), _p3(b_out, y1), _p3(a_out, y1), Vector3.UP, _tint(TREAD, shade))
-			_quad(_p3(a_in, y0), _p3(b_in, y0), _p3(b_in, y1), _p3(a_in, y1), -outward, _tint(RISER, shade))
-			if k == ROWS - 1:
-				_quad(_p3(a_out, FLOOR_Y), _p3(b_out, FLOOR_Y), _p3(b_out, y1), _p3(a_out, y1), outward, _tint(BACK, shade))
-		# close the stepped ends of the stand where it stops for the ready room
-		for i in range(n):
-			var face := Vector3.ZERO
-			if not _link[i]:
-				var d := _base[(i + 1) % n] - _base[i]
-				face = Vector3(d.x, 0.0, d.y).normalized()
-			elif not _link[posmod(i - 1, n)]:
-				var d2 := _base[posmod(i - 1, n)] - _base[i]
-				face = Vector3(d2.x, 0.0, d2.y).normalized()
-			if face != Vector3.ZERO:
-				var p_in := _ring_point(i, t_in)
-				var p_out := _ring_point(i, t_out)
-				_quad(_p3(p_in, FLOOR_Y), _p3(p_out, FLOOR_Y), _p3(p_out, y1), _p3(p_in, y1), face, RISER)
-
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = _verts
-	arrays[Mesh.ARRAY_NORMAL] = _norms
-	arrays[Mesh.ARRAY_COLOR] = _cols
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.vertex_color_is_srgb = true
-	mat.roughness = 0.95
-	var stands := MeshInstance3D.new()
-	stands.name = "Stands"
-	stands.mesh = mesh
-	stands.material_override = mat
-	stands.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(stands)
+	# Blue defends the -Z goal and orange the +Z one. The side stands leave room for the tunnel.
+	_stands.clear()
+	var x := _hw + SIDE_GAP
+	var z := _hl + END_GAP
+	for side in [-1.0, 1.0]:
+		_add_stand(STAND_SIDE_BLUE, SIDE_LENGTH, Vector3(side * x, HEIGHT, -SIDE_CENTER), side * PI / 2.0)
+		_add_stand(STAND_SIDE_ORANGE, SIDE_LENGTH, Vector3(side * x, HEIGHT, SIDE_CENTER), side * PI / 2.0)
+	_add_stand(STAND_END_BLUE, END_LENGTH, Vector3(0.0, HEIGHT, -z), PI)
+	_add_stand(STAND_END_ORANGE, END_LENGTH, Vector3(0.0, HEIGHT, z), 0.0)
+	# corner islands, turned 45 degrees to face the pitch
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var scene := STAND_CORNER_BLUE if sz < 0.0 else STAND_CORNER_ORANGE
+			var pos := Vector3(sx * (_hw + CORNER_GAP.x), HEIGHT, sz * (_hl + CORNER_GAP.y))
+			_add_stand(scene, CORNER_LENGTH, pos, atan2(sx, sz))
 
 
 # ---------------------------------------------------------------- spectator model
@@ -289,35 +206,25 @@ func _build_spectators() -> void:
 	var transforms: Array[Transform3D] = []
 	var shirts: Array[Color] = []
 	var looks: Array[Color] = []   # per-spectator random numbers: skin, phase, energy, hair
-	var n := _base.size()
-	for k in range(ROWS):
-		var t_mid := (float(k) + 0.5) * STEP_DEPTH
-		var y := FLOOR_Y + float(k + 1) * STEP_RISE
-		var carry := SPACING * 0.5 * float(k % 2)   # odd rows are shifted half a step
-		for i in range(n):
-			if not _link[i]:
-				carry = SPACING * 0.5
-				continue
-			var a := _ring_point(i, t_mid)
-			var b := _ring_point(posmod(i + 1, n), t_mid)
-			var seg_len := a.distance_to(b)
-			var d := carry
-			while d <= seg_len:
-				var at := a.lerp(b, d / seg_len) if seg_len > 0.0001 else a
-				d += SPACING
+	for stand in _stands:
+		var xf: Transform3D = stand[0]
+		var half: float = float(stand[1]) / 2.0 - 0.45
+		for k in range(ROWS):
+			var x := -half + SPACING * 0.5 * float(k % 2)   # odd rows are shifted half a step
+			while x <= half:
+				var local := Vector3(x + rng.randf_range(-0.1, 0.1), FLOOR_Y + float(k + 1) * STEP_RISE,
+						(float(k) + 0.55) * STEP_DEPTH + rng.randf_range(-0.08, 0.08))
+				x += SPACING
 				if rng.randf() < 0.07:
 					continue   # an empty seat
-				var pos := Vector3(at.x + rng.randf_range(-0.1, 0.1), y, at.y + rng.randf_range(-0.1, 0.1))
+				var pos := xf * local
 				# face the nearest bit of pitch, with a little head-turning
 				var look := Vector3(clampf(pos.x, -_hw, _hw) - pos.x, 0.0, clampf(pos.z, -_hl, _hl) - pos.z)
-				if look.length() < 0.01:
-					look = Vector3(0.0, 0.0, 1.0)
 				look = look.normalized().rotated(Vector3.UP, rng.randf_range(-0.3, 0.3))
 				var orient := Basis.looking_at(look, Vector3.UP).scaled(Vector3.ONE * rng.randf_range(0.92, 1.08))
 				transforms.append(Transform3D(orient, pos))
 				shirts.append(_tint(_pick_shirt(pos, rng), rng.randf_range(0.88, 1.08)))
 				looks.append(Color(rng.randf(), rng.randf(), rng.randf_range(0.5, 1.3), rng.randf()))
-			carry = d - seg_len
 
 	var shader := Shader.new()
 	shader.code = SPECTATOR_SHADER
@@ -333,7 +240,7 @@ func _build_spectators() -> void:
 		mm.set_instance_transform(i, transforms[i])
 		mm.set_instance_color(i, shirts[i])
 		mm.set_instance_custom_data(i, looks[i])
-	mm.custom_aabb = AABB(Vector3(-_hw - 12.0, -1.0, -_hl - 12.0), Vector3(_hw * 2.0 + 24.0, 6.0, _hl * 2.0 + 24.0))
+	mm.custom_aabb = AABB(Vector3(-_hw - 16.0, -1.0, -_hl - 16.0), Vector3(_hw * 2.0 + 32.0, HEIGHT + 8.0, _hl * 2.0 + 32.0))
 	var crowd := MultiMeshInstance3D.new()
 	crowd.name = "Spectators"
 	crowd.multimesh = mm

@@ -22,12 +22,18 @@ const CURSOR := preload("res://cursor.gd")
 const DAY_NIGHT := preload("res://day_night.gd")
 const READY_ROOM_SCRIPT := preload("res://ready_room.gd")
 const CROWD_SCRIPT := preload("res://crowd.gd")
+const BALL_LOCATOR := preload("res://ball_locator.gd")
+const DRONES := preload("res://drones.gd")
+const PITCH_LAND := preload("res://models/pitch_land.glb")
 const GRASS_TUFTS := 60000                   # more = thicker grass, but slower
 const CLOUD_WIND := Vector3(3.0, 0.0, 0.8)  # cloud speed in meters per second
 const CLOUD_WRAP := 165.0
 const TERRAIN_CLOUD_COUNT := 14
 const TERRAIN_CLOUD_GAP := 7.0       # gap kept between a cloud's bounds and the terrain
 const TERRAIN_CLOUD_SPEED := 0.012   # how fast the cloud ring turns around the island (radians/s)
+const MOON_DISTANCE := 900.0
+const MOON_RADIUS := 250.0
+const MOON_ROTATION_SPEED := 0.05  # radians per second, one turn in about 2 minutes
 const DEDICATED_RESTART_DELAY := 10.0
 # Small floating rocks: [position, half width, half length, depth, seed]. Shared by the
 # island builder and the cloud code so the clouds always know where the rocks are.
@@ -58,6 +64,7 @@ const CONTROL_HINTS: Array = [
 
 var menu: Control
 var menu_cam: Camera3D
+var moon_model: MeshInstance3D
 var menu_orbit := 0.0
 var scenery_built := false
 var ip_edit: LineEdit
@@ -105,7 +112,7 @@ var world_built := false
 var busy := false
 var prematch := false          # true while everybody waits in the ready room
 var ready_room: Node3D
-var portal_barrier: Node
+var portal_barriers: Array[Node] = []
 var bot_adjustment := 0
 var cloud_mats: Array[StandardMaterial3D] = []
 var end_cursor := false
@@ -130,11 +137,22 @@ func _ready() -> void:
 	_build_perf_pill()
 
 
+func get_player_model_instance() -> Node3D:
+	# load() uses the imported scene, so this also works in the exported .exe
+	var scene := load("res://cartoon_skeleton.glb") as PackedScene
+	if scene == null:
+		push_error("Could not load player skeleton model.")
+		return null
+	return scene.instantiate() as Node3D
+
+
 func _process(_delta: float) -> void:
 	_update_perf_pill(_delta)
 	_update_end_cursor()
 	_update_clouds(_delta)
 	_update_terrain_clouds(_delta)
+	if moon_model != null and is_instance_valid(moon_model):
+		moon_model.rotate_y(_delta * MOON_ROTATION_SPEED)
 	if menu_cam != null and is_instance_valid(menu_cam):
 		if menu != null and menu.visible:
 			menu_orbit += _delta * 0.08
@@ -460,16 +478,15 @@ func _island_material() -> StandardMaterial3D:
 
 
 func _build_island() -> void:
-	# A chunk of earth hanging under the pitch, plus a few small floating rocks.
-	var mat := _island_material()
-	var island := MeshInstance3D.new()
-	island.name = "FloatingIsland"
-	# a little wider than before so the stands (see crowd.gd) have room on the grass lip
-	island.mesh = _make_island_mesh(PITCH_W / 2.0 + 12.0, PITCH_L / 2.0 + 13.0, 34.0, 7)
-	island.material_override = mat
-	island.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_add_world_node(island)
+	# Just enough land for the pitch, plus a few small floating rocks.
+	# The stands float on their own pieces of land (see crowd.gd).
+	for scene in [PITCH_LAND]:
+		var land: Node3D = scene.instantiate()
+		for mesh in land.find_children("*", "MeshInstance3D", true, false):
+			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_add_world_node(land)
 
+	var mat := _island_material()
 	for f in ISLETS:
 		var islet := MeshInstance3D.new()
 		islet.mesh = _make_island_mesh(float(f[1]), float(f[2]), float(f[3]), int(f[4]))
@@ -705,6 +722,9 @@ func _build_hud() -> void:
 	var hud_layer := CanvasLayer.new()
 	hud_layer.layer = 5
 
+	# arrow / marker / ground ring that show where the ball is (added first: drawn under the HUD)
+	hud_layer.add_child(BALL_LOCATOR.new())
+
 	# Scoreboard, top centre
 	var board := GLASS.ScoreBoard.new()
 	hud_layer.add_child(board)
@@ -930,15 +950,17 @@ func _clear_ready_room() -> void:
 	if is_instance_valid(ready_room):
 		ready_room.queue_free()
 	ready_room = null
-	if is_instance_valid(portal_barrier):
-		portal_barrier.queue_free()   # reopen the tunnel for the next match
-	portal_barrier = null
+	for barrier in portal_barriers:
+		if is_instance_valid(barrier):
+			barrier.queue_free()   # reopen the tunnels for the next match
+	portal_barriers.clear()
 
 
 func _on_portal_crossed() -> void:
 	# The ball is already held in by the tunnel blocker; this only restores the fence.
-	_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, 0.0), PI / 2.0)
-	portal_barrier = world_nodes.back()
+	for x_sign in [-1.0, 1.0]:
+		_add_barrier(Vector3(x_sign * (PITCH_W / 2.0 + 0.35), 0.0, 0.0), PI / 2.0)
+		portal_barriers.append(world_nodes.back())
 
 
 func _begin_match(from_prematch: bool = false) -> void:
@@ -1183,6 +1205,7 @@ func _stop_world() -> void:
 	terrain_cloud_ring = null
 	crowd = null
 	menu_cam = null
+	moon_model = null
 	busy = false
 	match_active = false
 	prematch = false
@@ -1337,11 +1360,37 @@ func _build_environment() -> void:
 	sun.directional_shadow_max_distance = 110.0
 	_add_world_node(sun)
 
+	var moon_material := ShaderMaterial.new()
+	moon_material.shader = load("res://moon_surface.gdshader") as Shader
+	moon_material.set_shader_parameter("night", 1.0 if DAY_NIGHT.is_night else 0.0)
+	# the real Blender moon (made by moon_blender/export_glb.py)
+	var moon_scene := (load("res://models/moon.glb") as PackedScene).instantiate()
+	moon_model = MeshInstance3D.new()
+	moon_model.name = "RotatingMoon"
+	moon_model.mesh = (moon_scene.find_children("*", "MeshInstance3D", true, false)[0] as MeshInstance3D).mesh
+	moon_scene.free()
+	moon_model.material_override = moon_material
+	moon_model.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	moon_model.scale = Vector3.ONE * MOON_RADIUS
+	moon_model.position = Vector3(-0.66, 0.27, 0.72).normalized() * MOON_DISTANCE
+	_add_world_node(moon_model)
+	# turn the near side (+Z) towards the pitch
+	moon_model.look_at(Vector3.ZERO, Vector3.UP, true)
+	# the light stays put while the moon turns under it
+	var to_viewer := -moon_model.position.normalized()
+	var right := Vector3.UP.cross(to_viewer).normalized()
+	var up := to_viewer.cross(right)
+	moon_material.set_shader_parameter("light_dir", (right * -0.62 + up * 0.32 + to_viewer * 0.72).normalized())
+
 	var day_night := DAY_NIGHT.new()
 	day_night.env = env
 	day_night.sun = sun
 	day_night.sky_mat = sky_material
+	day_night.moon_mat = moon_material
 	_add_world_node(day_night)
+	var drones := DRONES.new()   # floodlights for the night sky
+	drones.day_night = day_night
+	_add_world_node(drones)
 
 
 func _build_cloud_layer() -> void:
@@ -1426,7 +1475,7 @@ func _terrain_distance(p: Vector3) -> float:
 	# Generous distance from a point to everything solid: the island, pitch walls,
 	# goals and ready room (one big box, y from -34 to 22) plus the floating rocks.
 	# Positive = outside the terrain.
-	var island_half := Vector3(PITCH_W / 2.0 + 15.0, 28.0, PITCH_L / 2.0 + 10.0)
+	var island_half := Vector3(PITCH_W / 2.0 + 18.0, 28.0, PITCH_L / 2.0 + 13.5)
 	var d := _box_distance(p, Vector3(0.0, -6.0, 0.0), island_half)
 	for f in ISLETS:
 		var rock_center: Vector3 = f[0] + Vector3(0.0, -float(f[3]) * 0.5, 0.0)
@@ -1689,6 +1738,7 @@ func _build_pitch() -> void:
 		grass_surface.material_override = grass_material
 		_add_world_node(grass_surface)
 		_build_grass_blades()
+		_build_pitch_atmosphere()
 		_add_pitch_markings(hw, hl)
 
 	# invisible walls around the pitch
@@ -1704,20 +1754,46 @@ func _build_pitch() -> void:
 			_add_box(Vector3(side * (wall_x0 + wall_w / 2.0), wall_h / 2.0, end_z), Vector3(wall_w, wall_h, 1.5), white, false, true)
 		var over_h := wall_h - (GOAL_H + GOAL_R)
 		_add_box(Vector3(0, GOAL_H + GOAL_R + over_h / 2.0, end_z), Vector3(wall_x0 * 2.0, over_h, 1.5), white, false, true)
-	_add_box(Vector3(-hw - 0.5, wall_h / 2.0, 0), Vector3(1.5, wall_h, PITCH_L + 2.0), white, false, true)
+	# both touch lines have a gap in the middle for a team tunnel
 	var portal_gap_width := 3.0
 	var side_wall_length := PITCH_L + 2.0
 	var side_segment_length := (side_wall_length - portal_gap_width) / 2.0
 	var side_segment_offset := (side_wall_length + portal_gap_width) / 4.0
-	var side_wall_x := hw + 0.5
-	_add_box(Vector3(side_wall_x, wall_h / 2.0, -side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
-	_add_box(Vector3(side_wall_x, wall_h / 2.0, side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
-	_add_box(Vector3(side_wall_x, (2.6 + wall_h) / 2.0, 0), Vector3(1.5, wall_h - 2.6, portal_gap_width), white, false, true)
+	for x_sign in [-1.0, 1.0]:
+		var side_wall_x: float = x_sign * (hw + 0.5)
+		_add_box(Vector3(side_wall_x, wall_h / 2.0, -side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
+		_add_box(Vector3(side_wall_x, wall_h / 2.0, side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
+		_add_box(Vector3(side_wall_x, (2.6 + wall_h) / 2.0, 0), Vector3(1.5, wall_h - 2.6, portal_gap_width), white, false, true)
 
 	_add_goal(-1)
 	_add_goal(1)
 	_add_goal_sensor(-1)
 	_add_goal_sensor(1)
+
+
+func _build_pitch_atmosphere() -> void:
+	var motes := CPUParticles3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.018, 0.018)
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = Color(1.0, 0.9, 0.74, 0.2)
+	quad.material = material
+	motes.mesh = quad
+	motes.amount = 100
+	motes.lifetime = 14.0
+	motes.preprocess = 6.0
+	motes.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	motes.emission_box_extents = Vector3(PITCH_W * 0.47, 2.8, PITCH_L * 0.47)
+	motes.position = Vector3(0.0, 4.0, 0.0)
+	motes.gravity = Vector3(0.0, -0.002, 0.0)
+	motes.spread = 180.0
+	motes.initial_velocity_min = 0.01
+	motes.initial_velocity_max = 0.045
+	motes.visibility_aabb = AABB(Vector3(-22.0, -3.0, -37.0), Vector3(44.0, 10.0, 74.0))
+	_add_world_node(motes)
 
 
 func _add_pitch_markings(hw: float, hl: float) -> void:
@@ -1972,8 +2048,8 @@ func _build_barriers() -> void:
 	var side_count := int(PITCH_L / segment_length)
 	for i in range(side_count):
 		var z := -((side_count - 1) * segment_length) / 2.0 + i * segment_length
-		_add_barrier(Vector3(-PITCH_W / 2.0 - 0.35, 0.0, z), PI / 2.0)
 		if not is_zero_approx(z):
+			_add_barrier(Vector3(-PITCH_W / 2.0 - 0.35, 0.0, z), PI / 2.0)
 			_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, z), PI / 2.0)
 	var end_count := int((PITCH_W - 8.0) / segment_length / 2.0)
 	for i in range(end_count):

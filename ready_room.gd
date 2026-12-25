@@ -1,11 +1,16 @@
 extends Node3D
-# Players' tunnel: a 10 second countdown, the shutter rolls up, everybody walks out.
+# Players' tunnel: a 3 second countdown, the shutter rolls up, everybody walks out.
 
 signal portal_opened   # the gate opened: the server starts the match
 signal portal_crossed  # the local player reached the pitch
 
 const ORIGIN := Vector3(25.0, 0.2, 0.0)   # keep in sync with ROOM_ORIGIN in soccer_player.gd
-const COUNTDOWN := 10.0
+const LAND := preload("res://models/tunnel_land.glb")
+const ROOM_MODEL := preload("res://models/locker_room.glb")
+const GATE_MODEL := preload("res://models/locker_gate.glb")
+const DAY_NIGHT := preload("res://day_night.gd")
+const LOCKER_Z := [2.6, 0.6, -1.4]
+const COUNTDOWN := 3.0
 const GATE_Z := -3.6
 const LAMPS := [3.6, 1.6, -0.4, -2.4]
 const INK := Color(0.29, 0.16, 0.28)
@@ -17,8 +22,11 @@ var crossed := false
 var open_time := 0.0
 var headless := false
 var shell: Node3D
+var team_side := 1.0      # +1 orange room (+X), -1 blue room (-X)
+var twin: Node3D          # the blue room, driven by the orange one
 var gate: AnimatableBody3D
-var daylight: OmniLight3D
+var daylight: SpotLight3D
+var shaft_material: ShaderMaterial
 var lamps: Array[OmniLight3D] = []
 var ui: CanvasLayer
 var number: Label
@@ -27,12 +35,28 @@ var caption: Label
 
 func _ready() -> void:
 	headless = DisplayServer.get_name() == "headless"
-	position = ORIGIN
-	rotation.y = PI / 2.0
+	position = Vector3(ORIGIN.x * team_side, ORIGIN.y, ORIGIN.z)
+	rotation.y = team_side * PI / 2.0
 	_build_tunnel()
+	if not headless:
+		var land: Node3D = LAND.instantiate()
+		# modelled in world space for +X, turned half a circle for -X; sinks with the tunnel
+		land.transform = transform.affine_inverse() * Transform3D(Basis(Vector3.UP, 0.0 if team_side > 0.0 else PI))
+		add_child(land)
 	_build_blocker()
+	if team_side < 0.0:
+		set_process(false)
+		return
+	twin = get_script().new()
+	twin.team_side = -1.0
+	get_tree().current_scene._add_world_node(twin)
 	if not headless:
 		_build_ui()
+
+
+func _exit_tree() -> void:
+	if is_instance_valid(twin):
+		twin.queue_free()
 
 
 func _process(delta: float) -> void:
@@ -46,8 +70,9 @@ func _process(delta: float) -> void:
 		if main.hud_root != null:
 			main.hud_root.visible = false
 		for i in lamps.size():
-			var on := COUNTDOWN - time_left > 1.0 + i * 1.8
-			lamps[i].light_energy = move_toward(lamps[i].light_energy, 0.8 if on else 0.05, delta * 6.0)
+			var on := COUNTDOWN - time_left > COUNTDOWN * (0.1 + i * 0.18)
+			for room in [self, twin]:
+				room.lamps[i].light_energy = move_toward(room.lamps[i].light_energy, 1.0 if on else 0.08, delta * 6.0)
 	if time_left <= 0.0:
 		_open_gate()
 
@@ -55,10 +80,13 @@ func _process(delta: float) -> void:
 func _open_gate() -> void:
 	opened = true
 	var t := create_tween().set_parallel(true)
-	t.tween_property(gate, "position:y", 4.4, 2.0).set_trans(Tween.TRANS_SINE)
+	for room in [self, twin]:
+		t.tween_property(room.gate, "position:y", 4.4, 2.0).set_trans(Tween.TRANS_SINE)
 	if not headless:
 		var main := get_tree().current_scene
-		t.tween_property(daylight, "light_energy", 3.5, 1.6)
+		for room in [self, twin]:
+			t.tween_property(room.daylight, "light_energy", 7.0, 1.6)
+			t.tween_property(room.shaft_material, "shader_parameter/strength", 0.11, 1.6)
 		number.text = ""
 		caption.text = "WALK OUT"
 		caption.offset_top = -170   # above the stamina bar
@@ -83,7 +111,7 @@ func _wait_for_everyone(delta: float) -> void:
 		return
 	var inside := []
 	for p in main.players.get_children():
-		if p.global_position.x > main.PITCH_W / 2.0 - 0.5:
+		if absf(p.global_position.x) > main.PITCH_W / 2.0 - 0.5:
 			inside.append(p)
 	if not inside.is_empty() and open_time < 15.0:
 		return
@@ -93,22 +121,24 @@ func _wait_for_everyone(delta: float) -> void:
 	crossed = true
 	if not headless:
 		portal_crossed.emit()
-	# the shutter drops, then the tunnel sinks away
-	var t := create_tween()
-	t.tween_property(gate, "position:y", 1.3, 0.8)
-	t.tween_property(self, "position:y", ORIGIN.y - 6.0, 2.5).set_delay(1.0).set_trans(Tween.TRANS_SINE)
-	t.tween_callback(queue_free)
+	# the shutters drop, then both tunnels sink away
+	var t := create_tween().set_parallel(true)
+	for room in [self, twin]:
+		t.tween_property(room.gate, "position:y", 1.3, 0.8)
+		t.tween_property(room, "position:y", ORIGIN.y - 6.0, 2.5).set_delay(1.0).set_trans(Tween.TRANS_SINE)
+	t.chain().tween_callback(queue_free)
 
 
 # Keeps the ball on the pitch while the wall is open; players pass through it.
 func _build_blocker() -> void:
 	var main := get_tree().current_scene
-	var old := main.get_node_or_null("TunnelBlocker")
+	var blocker_name := "TunnelBlocker" if team_side > 0.0 else "TunnelBlockerBlue"
+	var old := main.get_node_or_null(blocker_name)
 	if old != null:
 		old.free()
 	var body := StaticBody3D.new()
-	body.name = "TunnelBlocker"
-	body.position = Vector3(main.PITCH_W / 2.0 + 0.5, 1.3, 0.0)
+	body.name = blocker_name
+	body.position = Vector3(team_side * (main.PITCH_W / 2.0 + 0.5), 1.3, 0.0)
 	_add_shape(body, Vector3(1.5, 2.6, 3.0))
 	main._add_world_node(body)
 	if main.players != null:
@@ -144,12 +174,11 @@ func _mesh(parent: Node3D, size: Vector3, pos: Vector3, color: Color, glow: floa
 	parent.add_child(mesh)
 
 
-func _solid(size: Vector3, pos: Vector3, color: Color) -> void:
+func _solid(size: Vector3, pos: Vector3) -> void:
 	var body := StaticBody3D.new()
 	body.position = pos
 	shell.add_child(body)
 	_add_shape(body, size)
-	_mesh(body, size, Vector3.ZERO, color)
 
 
 func _sign(text: String, pos: Vector3, yaw: float, size: int, pixel: float) -> void:
@@ -170,66 +199,170 @@ func _sign(text: String, pos: Vector3, yaw: float, size: int, pixel: float) -> v
 func _build_tunnel() -> void:
 	shell = Node3D.new()
 	add_child(shell)
-	var wall := Color(0.10, 0.06, 0.10)
-	var steel := Color(0.20, 0.13, 0.19)
-	var wood := Color(0.30, 0.16, 0.10)
-	_solid(Vector3(5.2, 0.2, 9.6), Vector3(0, -0.1, 0.5), Color(0.07, 0.05, 0.07))   # floor
-	_solid(Vector3(5.2, 0.2, 8.9), Vector3(0, 3.5, 0.75), wall)                        # roof
-	_mesh(shell, Vector3(1.8, 0.02, 9.0), Vector3(0, 0.01, 0.6), Color(0.16, 0.24, 0.07))   # runner
-	for x in [-0.86, 0.86]:
-		_mesh(shell, Vector3(0.05, 0.02, 9.0), Vector3(x, 0.025, 0.6), CREAM, 0.3)
-	for z in LAMPS:   # steel ribs
-		_mesh(shell, Vector3(4.8, 0.2, 0.22), Vector3(0, 3.3, z + 0.14), steel)
-		for x in [-2.33, 2.33]:
-			_mesh(shell, Vector3(0.16, 3.4, 0.22), Vector3(x, 1.7, z + 0.14), steel)
-	var number_on_shirt := 1
+	# collision only: the visible room is modelled in tunnel_blender/make_locker_room.py
+	_solid(Vector3(5.2, 0.2, 9.6), Vector3(0, -0.1, 0.5))    # floor
+	_solid(Vector3(5.2, 0.2, 8.9), Vector3(0, 3.5, 0.75))     # roof
 	for side in [-1.0, 1.0]:
-		_solid(Vector3(0.3, 3.4, 8.9), Vector3(side * 2.55, 1.7, 0.75), wall)
-		_solid(Vector3(0.9, 3.4, 0.4), Vector3(side * 1.95, 1.7, GATE_Z), steel)     # gate posts
-		var team := Color(0.10, 0.22, 0.55) if side < 0.0 else Color(0.72, 0.27, 0.05)
-		for z in [2.6, 0.6, -1.4]:
-			_mesh(shell, Vector3(0.06, 2.3, 1.5), Vector3(side * 2.37, 1.35, z), wood)          # locker back
-			for edge in [-0.78, 0.78]:
-				_mesh(shell, Vector3(0.45, 2.3, 0.06), Vector3(side * 2.18, 1.35, z + edge), wood)
-			_mesh(shell, Vector3(0.5, 0.07, 1.6), Vector3(side * 2.15, 2.52, z), wood)          # shelf
-			_mesh(shell, Vector3(0.04, 0.04, 1.3), Vector3(side * 1.95, 2.46, z), CREAM, 1.5)    # locker light
-			_mesh(shell, Vector3(0.06, 0.85, 0.6), Vector3(side * 2.29, 1.6, z), team, 0.25)    # shirt
-			for arm in [-0.4, 0.4]:
-				_mesh(shell, Vector3(0.06, 0.28, 0.24), Vector3(side * 2.29, 1.88, z + arm), team, 0.25)
-			_sign(str(number_on_shirt), Vector3(side * 2.25, 1.6, z), -side * PI / 2.0, 96, 0.004)
-			_mesh(shell, Vector3(0.5, 0.1, 1.45), Vector3(side * 2.1, 0.5, z), Color(0.42, 0.22, 0.12))   # seat
-			_mesh(shell, Vector3(0.08, 0.45, 1.3), Vector3(side * 1.92, 0.23, z), steel)
-			number_on_shirt += 1
-	_sign("SKY ARENA", Vector3(0, 3.0, GATE_Z + 0.23), 0.0, 90, 0.005)
-	_solid(Vector3(5.4, 3.4, 0.3), Vector3(0, 1.7, 5.2), wall)                         # back
-	_solid(Vector3(3.0, 0.8, 0.4), Vector3(0, 3.0, GATE_Z), steel)                     # lintel
+		_solid(Vector3(0.3, 3.4, 8.9), Vector3(side * 2.55, 1.7, 0.75))
+		_solid(Vector3(0.9, 3.4, 0.4), Vector3(side * 1.95, 1.7, GATE_Z))    # gate posts
+	_solid(Vector3(5.4, 3.4, 0.3), Vector3(0, 1.7, 5.2))      # back
+	_solid(Vector3(3.0, 0.8, 0.4), Vector3(0, 3.0, GATE_Z))   # lintel
 
 	gate = AnimatableBody3D.new()
 	gate.position = Vector3(0, 1.3, GATE_Z)
 	gate.sync_to_physics = false
 	add_child(gate)
 	_add_shape(gate, Vector3(3.0, 2.6, 0.2))
-	for i in 13:
-		_mesh(gate, Vector3(0.06, 2.6, 0.06), Vector3(-1.44 + i * 0.24, 0, 0), Color(0.45, 0.30, 0.36))
-	for y in [-1.2, 0.0, 1.2]:
-		_mesh(gate, Vector3(3.0, 0.1, 0.1), Vector3(0, y, 0), Color(0.45, 0.30, 0.36))
 
-	if not headless:
-		for z in LAMPS:
-			_mesh(shell, Vector3(3.0, 0.04, 0.08), Vector3(0, 3.18, z + 0.14), Color(1.0, 0.78, 0.5), 1.6)
-			var lamp := OmniLight3D.new()
-			lamp.position = Vector3(0, 3.0, z)
-			lamp.light_color = Color(1.0, 0.82, 0.62)
-			lamp.light_energy = 0.15
-			lamp.omni_range = 3.2
-			shell.add_child(lamp)
-			lamps.append(lamp)
-		daylight = OmniLight3D.new()
-		daylight.position = Vector3(0, 2.0, GATE_Z - 0.8)
-		daylight.light_color = Color(1.0, 0.9, 0.75)
-		daylight.light_energy = 0.0
-		daylight.omni_range = 9.0
-		add_child(daylight)
+	if headless:
+		return
+	_model(shell, ROOM_MODEL)
+	_model(gate, GATE_MODEL)
+	var number_on_shirt := 1
+	for side in [-1.0, 1.0]:
+		for z in LOCKER_Z:
+			_sign(str(number_on_shirt), Vector3(side * 2.225, 1.58, z), -side * PI / 2.0, 96, 0.004)
+			number_on_shirt += 1
+	_sign("SKY ARENA", Vector3(0, 3.01, GATE_Z + 0.25), 0.0, 84, 0.0045)
+	_build_lights()
+
+
+func _model(parent: Node3D, scene: PackedScene) -> void:
+	var model: Node3D = scene.instantiate()
+	var meshes := model.find_children("*", "MeshInstance3D", true, false)
+	var mats := {}
+	for mesh in meshes:
+		mesh.layers = 2
+		for i in mesh.mesh.get_surface_count():
+			var mat: Material = mesh.mesh.surface_get_material(i)
+			if mat != null:
+				mats[mat.resource_name] = mat
+	# one team colour per room
+	var swap := {"blue": "orange", "glow_b": "glow_o"} if team_side > 0.0 else {"orange": "blue", "glow_o": "glow_b"}
+	for mesh in meshes:
+		for i in mesh.mesh.get_surface_count():
+			var mat: Material = mesh.mesh.surface_get_material(i)
+			if mat != null and swap.has(mat.resource_name) and mats.has(swap[mat.resource_name]):
+				mesh.set_surface_override_material(i, mats[swap[mat.resource_name]])
+	parent.add_child(model)
+
+
+func _omni(pos: Vector3, color: Color, energy: float, reach: float) -> OmniLight3D:
+	var light := OmniLight3D.new()
+	light.position = pos
+	light.light_color = color
+	light.light_energy = energy
+	light.omni_range = reach
+	shell.add_child(light)
+	return light
+
+
+func _spot(pos: Vector3, target: Vector3, color: Color, energy: float, reach: float, angle: float) -> SpotLight3D:
+	var light := SpotLight3D.new()
+	light.position = pos
+	light.basis = Basis.looking_at(target - pos)
+	light.light_color = color
+	light.light_energy = energy
+	light.spot_range = reach
+	light.spot_angle = angle
+	light.spot_angle_attenuation = 1.4
+	shell.add_child(light)
+	return light
+
+
+func _build_lights() -> void:
+	var night: bool = DAY_NIGHT.is_night
+	var sunset := Color(0.55, 0.68, 1.0) if night else Color(1.0, 0.64, 0.36)
+	# dim plum ambient instead of the open sky, plus soft floor reflections
+	var probe := ReflectionProbe.new()
+	probe.position = Vector3(0, 1.7, 0.75)
+	probe.size = Vector3(5.0, 3.7, 9.2)
+	probe.interior = true
+	probe.box_projection = true
+	probe.ambient_mode = ReflectionProbe.AMBIENT_COLOR
+	probe.ambient_color = Color(0.36, 0.25, 0.44)
+	probe.ambient_color_energy = 0.55
+	shell.add_child(probe)
+
+	for z in LAMPS:   # ceiling lamps: they switch on one by one
+		_mesh(shell, Vector3(2.9, 0.03, 0.07), Vector3(0, 3.18, z + 0.14), Color(1.0, 0.8, 0.55), 2.2)
+		lamps.append(_omni(Vector3(0, 2.9, z + 0.14), Color(1.0, 0.82, 0.62), 0.15, 3.4))
+	for side in [-1.0, 1.0]:
+		var team := Color(1.0, 0.48, 0.12) if team_side > 0.0 else Color(0.25, 0.48, 1.0)
+		for z in LOCKER_Z:
+			var s := _spot(Vector3(side * 1.6, 2.75, z), Vector3(side * 2.35, 1.1, z), Color(1.0, 0.84, 0.64), 1.6, 3.2, 42.0)
+			s.shadow_enabled = z == 0.6
+		_omni(Vector3(side * 1.8, 0.45, 3.6), team, 0.9, 2.6)        # low team rim light
+		_omni(Vector3(side * 1.7, 2.4, GATE_Z + 0.5), team, 0.7, 2.4)
+		_omni(Vector3(side * 1.6, 2.2, 4.75), Color(1.0, 0.8, 0.55), 0.5, 1.8)   # sconces
+	_omni(Vector3(0, 3.0, 4.2), Color(0.65, 0.5, 1.0), 0.8, 2.8)     # tactics board
+
+	# key light pouring in through the gate
+	daylight = _spot(Vector3(0, 3.3, GATE_Z - 2.6), Vector3(0, 0.3, 0.6), sunset, 2.5, 13.0, 36.0)
+	daylight.shadow_enabled = true
+	daylight.shadow_blur = 1.5
+	_build_shafts(sunset)
+	_build_dust()
+
+
+# Fake volumetric beams: soft additive sheets slanting in from the gate.
+func _build_shafts(color: Color) -> void:
+	var shader := Shader.new()
+	shader.code = """shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
+uniform vec4 tint : source_color;
+uniform float strength = 0.0;
+void fragment() {
+	float across = pow(sin(UV.x * PI), 2.0);
+	float along = smoothstep(0.0, 0.15, UV.y) * pow(1.0 - UV.y, 1.5);
+	float near_fade = smoothstep(0.5, 2.5, -VERTEX.z);
+	ALBEDO = tint.rgb;
+	ALPHA = across * along * near_fade * strength;
+}"""
+	shaft_material = ShaderMaterial.new()
+	shaft_material.shader = shader
+	shaft_material.set_shader_parameter("tint", color)
+	shaft_material.set_shader_parameter("strength", 0.05)
+	for i in 5:
+		var sheet := MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(0.35 + 0.12 * (i % 3), 6.0)
+		sheet.mesh = quad
+		sheet.material_override = shaft_material
+		# UV.y runs from the gate (top of the quad) down into the room
+		var from := Vector3(-1.1 + i * 0.55, 2.55, GATE_Z - 0.1)
+		var to := Vector3(from.x * 1.25, 0.0, GATE_Z + 5.0)
+		var down := (to - from).normalized()
+		var across := Vector3.RIGHT
+		sheet.transform = Transform3D(Basis(across, -down, across.cross(-down).normalized()), from + down * 3.0)
+		sheet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		sheet.layers = 2
+		shell.add_child(sheet)
+
+
+func _build_dust() -> void:
+	var dust := CPUParticles3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.012, 0.012)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(1.0, 0.86, 0.62, 0.45)
+	quad.material = mat
+	dust.mesh = quad
+	dust.amount = 140
+	dust.lifetime = 8.0
+	dust.preprocess = 8.0
+	dust.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	dust.emission_box_extents = Vector3(1.6, 1.2, 3.0)
+	dust.position = Vector3(0, 1.6, -0.5)
+	dust.gravity = Vector3(0, -0.006, 0)
+	dust.spread = 180.0
+	dust.initial_velocity_min = 0.01
+	dust.initial_velocity_max = 0.06
+	dust.layers = 2
+	shell.add_child(dust)
 
 
 func _text(size: int, top: float) -> Label:

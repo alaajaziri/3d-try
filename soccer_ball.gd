@@ -23,13 +23,13 @@ var _steer_left := 0.0
 var _turn_left := 0.0
 var _lift_left := 0.0
 const DRIBBLE_RANGE := 1.6     # control radius: a loose ball this close in front of you is yours
-const DRIBBLE_DISTANCE := 0.95 # where the ball sits ahead of your feet
+const DRIBBLE_DISTANCE := 1.35 # where the ball sits ahead of your feet
 const DRIBBLE_GRIP := 8.0      # higher = stickier
 const KEEP_RANGE := 2.4        # once it's yours, how far it can drift before you lose it
 var _dribbler := ""            # player currently keeping the ball
 var _no_dribble := 0.0         # pause after a kick or tackle so the ball can leave
 const SPRINT_MIN := 11.0       # running faster than this counts as sprinting
-const SPRINT_REACH := 1.25     # the ball must be this close (in front) to get a sprint touch
+const SPRINT_REACH := 1.65     # the ball must be this close (in front) to get a sprint touch
 const SPRINT_PUSH := 4.0       # a touch is only this much faster than the runner, so you can catch up
 const SPRINT_GAP := 1.0        # minimum time between sprint touches
 var _sprint_touch_cd := 0.0    # ball-wide cooldown prevents chained sprint pushes from different players
@@ -39,10 +39,18 @@ var _lift_cd := 0.0
 const LIFT_GUARD_MAX := 2.0   # safety limit if the ball never comes down
 var _lifter := ""             # who popped it up: opponents can't touch it until it lands
 var _lift_guard := 0.0
+const TOUCH_LOCK := 0.4        # after a kick, lift or tackle only that player can touch the ball
+var _locker := ""              # who touched it first ("" = free)
+var _lock_left := 0.0
 var _lob_air := false          # a lob is in the air: it loses speed on the first bounce
 var _frame_cooldown := 0.0     # so a post doesn't ring twice in one touch
 var _player_pos := {}
 var _player_vel := {}
+var _aim_vel := {}          # steadier velocity estimate, used by the bots to aim passes
+var _aim_turn := {}         # how fast each player is turning (rad/s), so bots can lead a curved run
+var _vel_hist := {}
+var _ghost: Node3D = null   # bot that just kicked: its own body must not deflect the pass
+var _ghost_left := 0.0
 
 var _target_pos := START_POS
 var _target_rot := Quaternion.IDENTITY
@@ -108,10 +116,18 @@ func _build_visuals() -> void:
 
 func _physics_process(_delta: float) -> void:
 	if multiplayer.is_server():
+		if _locker != "":
+			_lock_left -= _delta
+			if _lock_left <= 0.0:
+				_locker = ""
 		_roll_and_touch(_delta)
 		_sound_cooldown -= _delta
 		_frame_cooldown -= _delta
 		_lift_cd -= _delta
+		if _ghost != null:
+			_ghost_left -= _delta
+			if _ghost_left <= 0.0:
+				_end_ghost()
 		var impact := (linear_velocity - _last_vel).length()
 		if impact > 3.5 and _sound_cooldown <= 0.0:
 			_sound_cooldown = 0.15
@@ -126,7 +142,7 @@ func _physics_process(_delta: float) -> void:
 				_lifter = ""
 		# while someone controls the ball, player bodies can't knock it away
 		collision_mask = 1 if _dribbler != "" else 3
-		_sync_state.rpc(global_position, Quaternion(global_transform.basis), _dribbler, _lifter, linear_velocity)
+		_sync_state.rpc(global_position, Quaternion(global_transform.basis), _dribbler, _lifter, linear_velocity, _locker)
 	else:
 		_client_move(_delta)
 
@@ -225,6 +241,10 @@ func _roll_and_touch(delta: float) -> void:
 			pv = pv.lerp(measured.limit_length(20.0), 0.35)
 			_player_pos[p.name] = pos
 			_player_vel[p.name] = pv
+			var av: Vector3 = _aim_vel.get(p.name, Vector3.ZERO)
+			av = av.lerp(measured.limit_length(16.0), 0.14)
+			_aim_vel[p.name] = av
+			_track_turn(str(p.name), av, delta)
 			var off := global_position - pos
 			var height := off.y
 			off.y = 0.0
@@ -232,7 +252,7 @@ func _roll_and_touch(delta: float) -> void:
 			# your own body doesn't bump the ball you're keeping, so turns don't knock it away
 			var keeping := str(p.name) == _dribbler and pv.length() <= 11.0
 			var protected := _dribbler != "" and str(p.name) != _dribbler
-			if not keeping and not protected and height > -0.2 and height < 2.0 and off.length() < reach and off.length() > 0.01:
+			if not keeping and not protected and p != _ghost and not locked_for(str(p.name)) and height > -0.2 and height < 2.0 and off.length() < reach and off.length() > 0.01:
 				var normal := off.normalized()
 				var closing := (pv - v).dot(normal)
 				if closing > 0.0:
@@ -257,7 +277,7 @@ func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 	# while the holder has it, nobody else can take it just by walking up
 	var held := _dribbler != "" and players.has_node(NodePath(_dribbler))
 	for p: Node3D in players.get_children():
-		if held and str(p.name) != _dribbler:
+		if locked_for(str(p.name)) or (held and str(p.name) != _dribbler):
 			continue
 		var off := global_position - p.global_position
 		var height := off.y
@@ -298,7 +318,9 @@ func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 		return v
 	_dribbler = str(best.name)
 	_lob_air = false
-	var target := best.global_position + facing * DRIBBLE_DISTANCE
+	# each player chooses how far ahead the ball sits (looking down pulls it in)
+	var ahead := clampf(float(best.ball_distance), 0.3, DRIBBLE_DISTANCE)
+	var target := best.global_position + facing * ahead
 	var pull := target - global_position
 	pull.y = 0.0
 	flat = flat.lerp(pv + pull * 8.0, 1.0 - exp(-DRIBBLE_GRIP * delta))
@@ -313,9 +335,19 @@ func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 
 # true if this player may kick the ball: it is loose, or it is theirs
 func can_play(player_name: String) -> bool:
-	if lift_blocks(player_name):
+	if locked_for(player_name) or lift_blocks(player_name):
 		return false
 	return _dribbler == "" or _dribbler == player_name
+
+
+# true while another player's touch is still protected
+func locked_for(player_name: String) -> bool:
+	return _locker != "" and _locker != player_name
+
+
+func _lock_to(player_name: String) -> void:
+	_locker = player_name
+	_lock_left = TOUCH_LOCK
 
 
 # true if an opponent lifted the ball and it has not landed yet
@@ -348,7 +380,7 @@ func bot_tackle(player: Node3D, direction: Vector3) -> void:
 func _apply_tackle(player: Node3D, direction: Vector3) -> void:
 	if player == null or player.global_position.distance_to(global_position) > 3.2:
 		return
-	if lift_blocks(str(player.name)):
+	if locked_for(str(player.name)) or lift_blocks(str(player.name)):
 		return
 	_lifter = ""
 	direction.y = 0.0
@@ -356,6 +388,7 @@ func _apply_tackle(player: Node3D, direction: Vector3) -> void:
 		return
 	sleeping = false
 	linear_velocity = direction.normalized() * 9.0
+	_lock_to(str(player.name))
 	_no_dribble = 0.35
 	_dribbler = ""
 	_steer_owner = 0
@@ -368,7 +401,12 @@ func _apply_tackle(player: Node3D, direction: Vector3) -> void:
 
 # server -> everyone: where the ball is
 @rpc("authority", "call_remote", "unreliable_ordered")
-func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: String = "", vel: Vector3 = Vector3.ZERO) -> void:
+func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: String = "", vel: Vector3 = Vector3.ZERO, locker: String = "") -> void:
+	_locker = locker
+	# someone else got the ball first: drop the kick we were showing early
+	if _pred_left > 0.0 and locked_for(str(multiplayer.get_unique_id())):
+		_pred_left = 0.0
+		_mute_echo_until = 0
 	_dribbler = holder
 	_lifter = lifter
 	_target_pos = pos
@@ -409,12 +447,12 @@ func request_kick(direction: Vector3, power: float, curve: float = 0.0) -> void:
 
 
 # host only: an AI player kicks the ball (same physics as a human kick, but nobody steers it)
-func bot_kick(player: Node3D, direction: Vector3, power: float, curve: float = 0.0) -> void:
+func bot_kick(player: Node3D, direction: Vector3, power: float, curve: float = 0.0, exact: bool = false) -> void:
 	if multiplayer.is_server():
-		_apply_kick(player, 0, direction, power, curve)
+		_apply_kick(player, 0, direction, power, curve, exact)
 
 
-func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, curve: float) -> void:
+func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, curve: float, exact: bool = false) -> void:
 	if player == null or not can_play(str(player.name)):
 		return
 	if player.global_position.distance_to(global_position) > SERVER_KICK_RANGE:
@@ -431,6 +469,9 @@ func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, 
 	var runner: Vector3 = _player_vel.get(player.name, Vector3.ZERO)
 	var pace := clampf(power, 0.0, MAX_SPEED)
 	linear_velocity = (dir * pace + incoming * 0.25 + runner * 0.3).limit_length(MAX_SPEED)
+	if exact:
+		linear_velocity = dir * pace   # bot passes and shots go exactly where aimed
+	_ignore_body(player)   # a ball kept close must not bounce off the kicker
 	sleeping = false
 	var flat_dir := Vector3(dir.x, 0.0, dir.z).normalized()
 	# the ball visibly spins away from the foot, and curls the way you bend it
@@ -442,10 +483,12 @@ func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, 
 	_lifter = ""
 	_dribbler = ""
 	_steer_owner = sender
+	_lock_to(str(player.name))
 	_steer_left = STEER_TIME
 	_turn_left = MAX_TURN
 	_lift_left = MAX_LIFT
 	_sound_cooldown = 0.2
+	player.show_kick.rpc(pace / 24.0, direction.y > 0.45)
 	_play_sound.rpc("shot" if pace >= 22.0 else "kick", clampf(pace / 26.0, 0.4, 1.0))
 
 
@@ -494,7 +537,10 @@ func request_lift() -> void:
 	var runner: Vector3 = _player_vel.get(player.name, Vector3.ZERO)
 	runner.y = 0.0
 	sleeping = false
-	linear_velocity = Vector3(runner.x * 0.9, LIFT_SPEED, runner.z * 0.9)
+	# from right at the feet, drift it out in front so it doesn't rise through your body
+	var out := -player.global_transform.basis.z * maxf(0.9 - off.length(), 0.0) * 1.6
+	linear_velocity = Vector3(runner.x * 0.9 + out.x, LIFT_SPEED, runner.z * 0.9 + out.z)
+	_ignore_body(player)
 	angular_velocity = Vector3(randf_range(-3.0, 3.0), randf_range(-3.0, 3.0), randf_range(-3.0, 3.0))
 	_no_dribble = 0.6
 	_dribbler = ""
@@ -502,6 +548,7 @@ func request_lift() -> void:
 	_steer_owner = 0
 	_lob_air = false
 	_lift_cd = 0.3
+	_lock_to(str(player.name))
 	_lifter = str(player.name)
 	_lift_guard = LIFT_GUARD_MAX
 	_last_vel = linear_velocity
@@ -521,7 +568,38 @@ func _on_body_entered(body: Node) -> void:
 	_play_sound.rpc(str(body.get_meta("frame", "post")), clampf(hit / 16.0, 0.35, 1.0))
 
 
+func _ignore_body(player: Node3D) -> void:
+	_end_ghost()
+	_ghost = player
+	_ghost_left = 0.35
+	add_collision_exception_with(player)
+
+
+func _end_ghost() -> void:
+	if is_instance_valid(_ghost):
+		remove_collision_exception_with(_ghost)
+	_ghost = null
+
+
+# turn rate over the last quarter second; very sharp changes of direction are not a "curve"
+func _track_turn(player_name: String, vel: Vector3, delta: float) -> void:
+	var history: Array = _vel_hist.get(player_name, [])
+	history.append(vel)
+	if history.size() > 16:
+		history.pop_front()
+	_vel_hist[player_name] = history
+	var turn := 0.0
+	var old: Vector3 = history[0]
+	if history.size() == 16 and old.length() > 3.0 and vel.length() > 3.0:
+		turn = old.signed_angle_to(vel, Vector3.UP) / (15.0 * delta)
+		if absf(turn) < 0.15 or absf(turn) > 2.5:
+			turn = 0.0
+	_aim_turn[player_name] = lerpf(float(_aim_turn.get(player_name, 0.0)), turn, 0.2)
+
+
 func reset_ball() -> void:
+	_end_ghost()
+	_locker = ""
 	_lifter = ""
 	_steer_owner = 0
 	_lob_air = false

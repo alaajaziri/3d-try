@@ -8,6 +8,7 @@ static var is_night := false   # kept between matches
 var env: Environment
 var sun: DirectionalLight3D
 var sky_mat: ShaderMaterial
+var moon_mat: ShaderMaterial
 var night := 0.0
 var applied := -1.0
 var layer: CanvasLayer
@@ -53,6 +54,7 @@ func _process(delta: float) -> void:
 func _apply(main: Node) -> void:
 	applied = night
 	sky_mat.set_shader_parameter("night", night)
+	moon_mat.set_shader_parameter("night", night)
 	sun.rotation_degrees = Vector3(-24, 70, 0).lerp(Vector3(-48, -40, 0), night)
 	sun.light_color = Color(1.0, 0.72, 0.48).lerp(Color(0.60, 0.72, 1.0), night)
 	sun.light_energy = lerpf(1.35, 0.65, night)

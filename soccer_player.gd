@@ -5,6 +5,8 @@ extends CharacterBody3D
 const KICK_RANGE := 3.5
 const BOT_BRAIN := preload("res://bot_brain.gd")
 const GLASS := preload("res://glass_ui.gd")
+const SKELETON_ANIM := preload("res://skeleton_anim.gd")
+const SHIRT := preload("res://shirt.gd")
 const BOT_SPEED := 7.6          # AI players are a little slower than a human
 const BOT_SPRINT_SPEED := 12.2
 const SETTINGS_PATH := "user://player_settings.cfg"
@@ -28,6 +30,13 @@ const SLIDE_TIME := 0.65
 const SLIDE_SPEED := 17.0
 const STEER_TIME := 1.2       # how long after a kick the mouse can steer the ball
 
+# dribbling: look down to pull the ball closer
+const BALL_FAR := 1.35        # looking ahead: the farthest the ball sits
+const BALL_NEAR := 0.35       # looking right down: the closest
+const LOOK_START := 10.0      # degrees below straight ahead where it starts coming in
+const LOOK_FULL := 65.0       # degrees below straight ahead where it is closest
+var ball_distance := BALL_FAR # synced to the host, which moves the ball (see soccer_player.tscn)
+
 var steer_button := ""        # kick button still held: "lmb", "rmb" or none
 var steer_left := 0.0
 var steer_mouse := Vector2.ZERO
@@ -49,6 +58,9 @@ var head: Node3D
 var camera: Camera3D
 var visual: Node3D
 var body_mat: StandardMaterial3D
+var player_model: Node3D
+var animator: Node
+var shirt: MeshInstance3D
 var stamina := MAX_STAMINA
 var exhausted := false
 var regen_delay := 0.0
@@ -109,6 +121,12 @@ func _ready() -> void:
 		_build_settings_menu()
 
 
+func _update_ball_distance() -> void:
+	var down := -rad_to_deg(head.rotation.x)   # how far below straight ahead I am looking
+	var k := clampf((down - LOOK_START) / (LOOK_FULL - LOOK_START), 0.0, 1.0)
+	ball_distance = lerpf(BALL_FAR, BALL_NEAR, k)
+
+
 func _start_steer(button: String) -> void:
 	steer_button = button
 	steer_left = STEER_TIME
@@ -147,13 +165,18 @@ func team_name() -> String:
 
 
 func apply_team() -> void:
-	if body_mat == null:
-		return
+	var tint := Color.WHITE
 	match team_name():
 		"blue":
-			body_mat.albedo_color = Color(0.15, 0.42, 1.0)
+			tint = Color(0.38, 0.64, 1.0)
 		"orange":
-			body_mat.albedo_color = Color(1.0, 0.45, 0.05)
+			tint = Color(1.0, 0.58, 0.28)
+	if body_mat != null:
+		body_mat.albedo_color = tint
+	# the bones keep their own colour, the shirt shows the team (no team yet = no shirt)
+	if shirt != null:
+		shirt.visible = team_name() != ""
+		SHIRT.paint(shirt, tint)
 
 
 func display_name() -> String:
@@ -224,22 +247,30 @@ func _in_prematch() -> bool:
 	return session != null and bool(session.get("prematch"))
 
 
-# Ready room: everybody spawns facing the portal (-Z), in rows of 6.
+# Ready rooms: each team spawns in its own room, facing its gate.
 func _place_in_room() -> void:
+	var id := str(name).to_int()
+	var teams := _teams()
+	var team: String = team_name() if is_bot else teams.get(id, "blue")
+	var side := 1.0 if team == "orange" else -1.0
 	var room_offset: Vector3
 	if is_bot:
-		# bots line the sides: blue on the left, orange on the right, the aisle stays clear
+		# bots line both walls, the aisle stays clear
 		var row := int(str(name).get_slice("_", 2)) - 1
-		var side := 1.0 if team_name() == "orange" else -1.0
-		room_offset = Vector3(side * 1.35, 0.2, 1.2 - row * 0.85)
+		var wall := 1.0 if row % 2 == 0 else -1.0
+		room_offset = Vector3(wall * 1.35, 0.2, 1.2 - floorf(row / 2.0) * 0.85)
 		in_tunnel = true
 	else:
-		var ids := _teams().keys()
-		ids.sort()
-		var idx := maxi(ids.find(str(name).to_int()), 0) % 12
+		var mates := []
+		for other in teams:
+			if teams[other] == team:
+				mates.append(other)
+		mates.sort()
+		var idx := maxi(mates.find(id), 0) % 6
 		room_offset = Vector3(-0.9 + float(idx % 3) * 0.9, 0.2, 2.8 + floorf(idx / 3.0) * 0.7)
-	position = ROOM_ORIGIN + Basis(Vector3.UP, ROOM_ROTATION_Y) * room_offset
-	rotation.y = ROOM_ROTATION_Y
+	var origin := Vector3(ROOM_ORIGIN.x * side, ROOM_ORIGIN.y, ROOM_ORIGIN.z)
+	position = origin + Basis(Vector3.UP, side * ROOM_ROTATION_Y) * room_offset
+	rotation.y = side * ROOM_ROTATION_Y
 
 
 func to_room() -> void:
@@ -621,6 +652,8 @@ func _start_slide() -> void:
 
 @rpc("authority", "call_local", "reliable")
 func _show_slide() -> void:
+	if animator != null:
+		animator.slide(SLIDE_TIME)
 	var sfx := get_node_or_null("../../Sfx")
 	if sfx != null:
 		sfx.play_at("slide", global_position, 0.6)
@@ -631,6 +664,16 @@ func _show_slide() -> void:
 	tween.tween_property(visual, "rotation:x", deg_to_rad(65.0), 0.12)
 	tween.tween_interval(SLIDE_TIME - 0.3)
 	tween.tween_property(visual, "rotation:x", 0.0, 0.18)
+
+
+# sent by the server (soccer_ball.gd) when this player really kicks the ball, humans and bots
+@rpc("any_peer", "call_local", "reliable")
+func show_kick(power: float, lofted: bool) -> void:
+	var sender := multiplayer.get_remote_sender_id()
+	if sender != 0 and sender != 1:
+		return
+	if animator != null:
+		animator.kick(power, lofted)
 
 
 func _try_steal() -> void:
@@ -666,26 +709,40 @@ func _build_body(id: int) -> void:
 	add_child(visual)
 
 	if DisplayServer.get_name() != "headless":
-		var body := MeshInstance3D.new()
-		var capsule_mesh := CapsuleMesh.new()
-		capsule_mesh.radius = 0.4
-		capsule_mesh.height = 1.8
-		body.mesh = capsule_mesh
-		body.position.y = 0.9
-		body_mat = StandardMaterial3D.new()
-		body_mat.albedo_color = Color.from_hsv(float(absi(id) % 360) / 360.0, 0.75, 0.95)
-		body.material_override = body_mat
-		visual.add_child(body)
+		var main := get_node_or_null("../..")
+		if main != null and main.has_method("get_player_model_instance"):
+			player_model = main.get_player_model_instance() as Node3D
+		if player_model != null:
+			player_model.name = "CartoonSkeleton"
+			player_model.scale = Vector3.ONE * 0.6
+			player_model.rotation.y = PI   # the model faces +Z, the game runs toward -Z
+			visual.add_child(player_model)
+			animator = SKELETON_ANIM.new()
+			add_child(animator)
+			animator.setup(player_model, self)
+			shirt = SHIRT.dress(player_model)
+		else:
+			push_error("Player skeleton model is unavailable; using the capsule fallback.")
+			var body := MeshInstance3D.new()
+			var capsule_mesh := CapsuleMesh.new()
+			capsule_mesh.radius = 0.4
+			capsule_mesh.height = 1.8
+			body.mesh = capsule_mesh
+			body.position.y = 0.9
+			body_mat = StandardMaterial3D.new()
+			body_mat.albedo_color = Color.from_hsv(float(absi(id) % 360) / 360.0, 0.75, 0.95)
+			body.material_override = body_mat
+			visual.add_child(body)
 
-		var nose := MeshInstance3D.new()
-		var nose_mesh := BoxMesh.new()
-		nose_mesh.size = Vector3(0.3, 0.2, 0.5)
-		nose.mesh = nose_mesh
-		nose.position = Vector3(0, 1.5, -0.45)
-		var nose_mat := StandardMaterial3D.new()
-		nose_mat.albedo_color = Color(0.1, 0.1, 0.1)
-		nose.material_override = nose_mat
-		visual.add_child(nose)
+			var nose := MeshInstance3D.new()
+			var nose_mesh := BoxMesh.new()
+			nose_mesh.size = Vector3(0.3, 0.2, 0.5)
+			nose.mesh = nose_mesh
+			nose.position = Vector3(0, 1.5, -0.45)
+			var nose_mat := StandardMaterial3D.new()
+			nose_mat.albedo_color = Color(0.1, 0.1, 0.1)
+			nose.material_override = nose_mat
+			visual.add_child(nose)
 
 		# Name above the head. fixed_size keeps it the same size on screen at any distance;
 		# make pixel_size bigger / smaller to resize it. It is under "visual", so it is hidden
@@ -728,6 +785,7 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector3.ZERO
 		return
 	_update_steer(delta)
+	_update_ball_distance()
 	kick_window -= delta
 	if charging:
 		charge = minf(charge + delta / CHARGE_TIME, 1.0)
@@ -903,11 +961,12 @@ func _bot_physics(delta: float) -> void:
 	var playing: bool = session != null and bool(session.get("match_active")) and not bool(session.get("goal_locked"))
 	var dir := Vector3.ZERO
 	var sprinting := false
-	if in_tunnel and global_position.x < 19.5:
+	var room_side := 1.0 if is_bot and team_name() == "orange" else -1.0
+	if in_tunnel and global_position.x * room_side < 19.5:
 		in_tunnel = false
 	if in_tunnel and playing:
 		# head for the middle of the gate, then out onto the pitch
-		dir = Vector3(-1.0, 0.0, clampf(-global_position.z * 1.5, -1.5, 1.5)).normalized()
+		dir = Vector3(-room_side, 0.0, clampf(-global_position.z * 1.5, -1.5, 1.5)).normalized()
 		rotation.y = atan2(-dir.x, -dir.z)
 	elif bot_brain != null:
 		if playing:
@@ -934,7 +993,13 @@ func _bot_physics(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= gravity * delta
 	var target_speed := BOT_SPRINT_SPEED if sprinting else BOT_SPEED
-	var blend := 1.0 - exp(-accel * delta)
+	# plant the foot to turn back, and brake harder than accelerating (same as a human player)
+	var rate := accel
+	if Vector2(velocity.x, velocity.z).dot(Vector2(dir.x, dir.z)) < 0.0:
+		rate = accel * 1.8
+	elif dir.length() < 0.2:
+		rate = accel * 1.4
+	var blend := 1.0 - exp(-rate * delta)
 	velocity.x = lerpf(velocity.x, dir.x * target_speed, blend)
 	velocity.z = lerpf(velocity.z, dir.z * target_speed, blend)
 	if slide_left > 0.0:

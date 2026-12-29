@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://4o2io5clbsup"
+path="res://.godot/imported/Soccer Ball Rolling Downhill in the Morning Sun ☀️⚽ (2).mp3-68c68b03849a2f041df1b1949a213e7e.mp3str"
+
+[deps]
+
+source_file="res://Soccer Ball Rolling Downhill in the Morning Sun ☀️⚽ (2).mp3"
+dest_files=["res://.godot/imported/Soccer Ball Rolling Downhill in the Morning Sun ☀️⚽ (2).mp3-68c68b03849a2f041df1b1949a213e7e.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

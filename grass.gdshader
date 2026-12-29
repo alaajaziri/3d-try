@@ -27,6 +27,10 @@ void vertex() {
 }
 
 void fragment() {
+	// round the corners like the land under it
+	if (length(max(abs(v_world) - vec2(21.05, 37.55), 0.0)) > 1.4) {
+		discard;
+	}
 	float broad = noise2d(v_world * 0.12);
 	float clumps = noise2d(v_world * 1.7);
 	float grain = noise2d(v_world * vec2(14.0, 9.0));

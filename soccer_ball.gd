@@ -2,7 +2,19 @@ extends RigidBody3D
 # The ball. Only the server (host) simulates the physics.
 # Clients just copy the position the server sends every physics frame.
 
+const BALL_MODEL := preload("res://models/ball.glb")  # made by ball_blender/make_ball.py
 const START_POS := Vector3(0, 1, 0)
+# bouncing on the grass
+const GRAVITY_SCALE := 1.8    # the ball falls faster than real life, so it never looks like slow motion
+const FASTER := 1.342        # square root of GRAVITY_SCALE: speeds up lofted balls so they fly the same path
+const BOUNCE_SOFT := 0.82    # share of the speed kept after a gentle drop
+const BOUNCE_HARD := 0.72    # share kept after a very hard landing (the grass soaks up more)
+const BOUNCE_MIN := 0.9      # landing slower than this (m/s) does not bounce again
+const BOUNCE_GRIP := 0.35    # how much the grass grabs the ball when it lands (turns slide into spin)
+var _visual: Node3D = null   # what you see: follows the ball and squashes without touching the physics
+var _model: Node3D = null
+var _squash := 0.0
+var _squash_time := 0.0
 const SERVER_KICK_RANGE := 4.5  # a bit bigger than the client check, to allow for lag
 const MAX_SPEED := 34.0
 const RADIUS := 0.32
@@ -42,6 +54,14 @@ var _lift_guard := 0.0
 const TOUCH_LOCK := 0.4        # after a kick, lift or tackle only that player can touch the ball
 var _locker := ""              # who touched it first ("" = free)
 var _lock_left := 0.0
+const TAKE_TIME := 0.9       # after a winning tackle: ball stuck to you, opponents pass through
+const STEAL_TOUCH := 0.8     # another player this close to a held ball takes it over
+const CLASH_WINDOW := 0.35   # two tackles this close together knock the ball loose
+const VICTIM_BLOCK := 2.0    # the player who got tackled can't tackle for this long
+var _last_holder := ""       # also remembers a sprinting carrier between his touches
+var _last_holder_ms := 0
+var _take_left := 0.0
+var _take_dir := Vector3.ZERO
 var _lob_air := false          # a lob is in the air: it loses speed on the first bounce
 var _frame_cooldown := 0.0     # so a post doesn't ring twice in one touch
 var _player_pos := {}
@@ -67,12 +87,14 @@ func _ready() -> void:
 
 	if DisplayServer.get_name() != "headless":
 		_build_visuals()
+		add_child(preload("res://ball_roll_sound.gd").new())
 
 	var phys := PhysicsMaterial.new()
 	phys.bounce = 0.55
 	phys.friction = 0.6
 	physics_material_override = phys
 	mass = 0.45
+	gravity_scale = GRAVITY_SCALE
 	linear_damp = 0.08
 	angular_damp = 0.5
 	continuous_cd = true
@@ -91,27 +113,68 @@ func _ready() -> void:
 
 
 func _build_visuals() -> void:
-	var mesh := MeshInstance3D.new()
-	var sphere_mesh := SphereMesh.new()
-	sphere_mesh.radius = RADIUS
-	sphere_mesh.height = RADIUS * 2.0
-	mesh.mesh = sphere_mesh
-	var white := StandardMaterial3D.new()
-	white.albedo_color = Color(1, 1, 1)
-	mesh.material_override = white
-	add_child(mesh)
+	_visual = Node3D.new()
+	_visual.top_level = true   # so the squash stays upright while the ball spins
+	_model = BALL_MODEL.instantiate()
+	_visual.add_child(_model)
+	add_child(_visual)
 
-	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.1, 0.1, 0.1)
-	for d in [Vector3.UP, Vector3.DOWN, Vector3.LEFT, Vector3.RIGHT, Vector3.FORWARD, Vector3.BACK]:
-		var patch := MeshInstance3D.new()
-		var patch_mesh := SphereMesh.new()
-		patch_mesh.radius = RADIUS * 0.32
-		patch_mesh.height = RADIUS * 0.64
-		patch.mesh = patch_mesh
-		patch.material_override = dark
-		patch.position = d * RADIUS * 0.8
-		mesh.add_child(patch)
+
+func _process(delta: float) -> void:
+	if _visual == null:
+		return
+	_squash_time += delta
+	# a quick flatten, then a small wobble back to round
+	var s := _squash * exp(-14.0 * _squash_time) * cos(30.0 * _squash_time)
+	var pos := global_position
+	if pos.y < RADIUS + 0.25:
+		pos.y -= RADIUS * s   # keep the bottom on the grass
+	_visual.global_transform = Transform3D(Basis.from_scale(Vector3(1.0 + s * 0.5, 1.0 - s, 1.0 + s * 0.5)), pos)
+	_model.basis = global_transform.basis.orthonormalized()
+
+
+func squash(strength: float) -> void:
+	_squash = clampf(strength * 0.32, 0.0, 0.26)
+	_squash_time = 0.0
+
+
+# upward speed after landing at "impact" m/s (also used by the bots to predict the ball)
+func bounce_speed(impact: float) -> float:
+	if impact < BOUNCE_MIN * FASTER:
+		return 0.0
+	return impact * lerpf(BOUNCE_SOFT, BOUNCE_HARD, clampf((impact / FASTER - 3.0) / 11.0, 0.0, 1.0))
+
+
+# host only: the ground bounce. Done here so it is the same every time.
+func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	if not multiplayer.is_server():
+		return
+	var v := state.linear_velocity
+	var t := state.transform
+	var impact := -v.y
+	if impact < BOUNCE_MIN * FASTER or t.origin.y > RADIUS + impact * state.step + 0.02 or t.origin.y < RADIUS - 0.25:
+		return
+	var up := bounce_speed(impact)
+	var flat := Vector3(v.x, 0.0, v.z)
+	# the grass grabs the bottom of the ball: sliding turns into spin, spin kicks the ball on
+	var slip := flat + state.angular_velocity.cross(Vector3.DOWN * RADIUS)
+	slip.y = 0.0
+	var change := (-slip * 0.4).limit_length(BOUNCE_GRIP * (impact + up))
+	flat += change
+	state.angular_velocity += Vector3.DOWN.cross(change) * (1.5 / RADIUS)
+	# a lob lands: it loses forward pace on the first bounce but still pops up, so you can run onto it
+	if _lob_air:
+		flat *= 0.5
+		up *= 0.9
+		_lob_air = false
+		state.angular_velocity = Vector3.UP.cross(flat) / RADIUS
+	state.linear_velocity = Vector3(flat.x, up, flat.z)
+	t.origin.y = RADIUS
+	state.transform = t
+	_last_vel = state.linear_velocity
+	if _sound_cooldown <= 0.0:
+		_sound_cooldown = 0.12
+		_play_sound.rpc("bounce", clampf(impact / (12.0 * FASTER), 0.12, 1.0))
 
 
 func _physics_process(_delta: float) -> void:
@@ -164,11 +227,11 @@ func predict_kick(direction: Vector3, power: float) -> void:
 		return
 	var pace := clampf(power, 0.0, MAX_SPEED)
 	_pred_dir = direction.normalized()
-	_pred_vel = _pred_dir * pace
+	_pred_vel = _pred_dir * pace * _loft_boost(_pred_dir)
 	_pred_left = 0.8   # give up if the server never confirms
 	_pred_time = 0.0
 	_lead = 0.0
-	_play_sound("shot" if pace >= 22.0 else "kick", clampf(pace / 26.0, 0.4, 1.0))
+	_play_sound("shot" if pace >= 22.0 else "kick", clampf(pace / 26.0, 0.4, 1.2))
 	_mute_echo_until = Time.get_ticks_msec() + 1000   # don't play it twice
 
 
@@ -179,18 +242,18 @@ func _client_move(delta: float) -> void:
 	if _pred_left > 0.0:
 		_pred_left -= delta
 		_pred_time += delta
-		_pred_vel.y -= 9.8 * delta
+		_pred_vel.y -= 9.8 * GRAVITY_SCALE * delta
 		pos += _pred_vel * delta
 		if pos.y < RADIUS:
 			pos.y = RADIUS
-			_pred_vel.y = absf(_pred_vel.y) * 0.55
+			_pred_vel.y = bounce_speed(absf(_pred_vel.y))
 		pos = _inside_pitch(pos)
 	else:
 		var t := minf(_snap_age, 0.1) + _lead
 		_lead = move_toward(_lead, 0.0, delta * 0.25)
 		var goal := _target_pos + _target_vel * t
 		if _target_pos.y > RADIUS + 0.1:
-			goal.y -= 4.9 * t * t
+			goal.y -= 4.9 * GRAVITY_SCALE * t * t
 		goal.y = maxf(goal.y, minf(_target_pos.y, RADIUS))
 		goal = _inside_pitch(goal)
 		pos = goal if pos.distance_to(goal) > 12.0 else pos.lerp(goal, 0.4)
@@ -199,7 +262,7 @@ func _client_move(delta: float) -> void:
 
 
 func _inside_pitch(p: Vector3) -> Vector3:
-	return Vector3(clampf(p.x, -20.6, 20.6), p.y, clampf(p.z, -37.5, 37.5))
+	return Vector3(clampf(p.x, -21.6, 21.6), p.y, clampf(p.z, -37.5, 37.5))
 
 
 func _roll_and_touch(delta: float) -> void:
@@ -216,19 +279,13 @@ func _roll_and_touch(delta: float) -> void:
 		if hit_something or flat_speed < 3.0 or absf(_spin) < 0.03:
 			_spin = 0.0
 		else:
-			var grip := 0.55 if global_position.y < RADIUS + 0.08 else 1.0
+			var grip := 0.55 if global_position.y < RADIUS + 0.08 else FASTER
 			v = v.rotated(Vector3.UP, -_spin * grip * delta)
 			_spin *= exp(-CURVE_FADE * delta)
 	if global_position.y < RADIUS + 0.08 and absf(v.y) < 1.0:
 		var flat := Vector3(v.x, 0.0, v.z).move_toward(Vector3.ZERO, ROLL_FRICTION * delta)
 		v.x = flat.x
 		v.z = flat.z
-	# a lob lands: it loses most of its pace on the first bounce, so you can run onto it
-	if _lob_air and global_position.y < RADIUS + 0.15 and _last_vel.y < -2.0 and v.y > 0.0:
-		v.x *= 0.62
-		v.z *= 0.62
-		v.y *= 0.7
-		_lob_air = false
 	# players push the ball with their body, which is what makes dribbling work
 	var players := get_node_or_null("../Players")
 	if players != null:
@@ -262,16 +319,48 @@ func _roll_and_touch(delta: float) -> void:
 						_steer_owner = 0  # someone else touched it
 					sleeping = false
 		v = _dribble(v, players, delta)
-	linear_velocity = v.limit_length(MAX_SPEED)
+	linear_velocity = v.limit_length(MAX_SPEED * FASTER)
 
 
 # Keeps a slow, low ball just ahead of the closest player. Sprinting turns it off,
 # so running fast means heavier, looser touches.
 func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 	_no_dribble -= delta
+	if _take_left > 0.0:
+		_take_left -= delta
+		var taker := players.get_node_or_null(NodePath(_dribbler)) as Node3D if _dribbler != "" else null
+		if taker != null and global_position.distance_to(taker.global_position) < 4.0:
+			var pull := taker.global_position + _take_dir * 1.1 - global_position
+			pull.y = 0.0
+			var carry: Vector3 = _player_vel.get(taker.name, Vector3.ZERO) + pull * 12.0
+			carry = carry.limit_length(24.0)
+			angular_velocity = Vector3.UP.cross(carry) / RADIUS
+			_spin = 0.0
+			sleeping = false
+			return Vector3(carry.x, v.y, carry.z)
+		_take_left = 0.0
 	if _no_dribble > 0.0 or global_position.y > 0.8:
 		_dribbler = ""
 		return v
+	# anyone else who touches a held ball becomes the one controlling it
+	var stolen := false
+	if _dribbler != "" and players.has_node(NodePath(_dribbler)):
+		var touch_dist := STEAL_TOUCH
+		var toucher := ""
+		for p: Node3D in players.get_children():
+			var who := str(p.name)
+			if who == _dribbler or locked_for(who) or lift_blocks(who):
+				continue
+			var gap := global_position - p.global_position
+			if gap.y > -0.2 and gap.y < 1.0 and Vector2(gap.x, gap.z).length() < touch_dist:
+				touch_dist = Vector2(gap.x, gap.z).length()
+				toucher = who
+		if toucher != "":
+			_dribbler = toucher
+			_lock_to(toucher)   # short protection so it doesn't flip back and forth
+			_sprint_touch_cd = 0.0
+			_steer_owner = 0
+			stolen = true
 	var best: Node3D = null
 	var best_dist := 100.0
 	# while the holder has it, nobody else can take it just by walking up
@@ -307,16 +396,20 @@ func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 		var run_dir := pv.normalized()
 		var touch_speed := minf(pv.length() + SPRINT_PUSH, 19.0)
 		_sprint_touch_cd = SPRINT_GAP
+		_last_holder = str(best.name)
+		_last_holder_ms = Time.get_ticks_msec()
 		_spin = 0.0
 		_steer_owner = 0
 		sleeping = false
 		angular_velocity = Vector3.UP.cross(run_dir) * touch_speed / RADIUS  # rolling
 		return Vector3(run_dir.x * touch_speed, v.y, run_dir.z * touch_speed)
 	# too fast to trap (a pass or shot); the current dribbler gets more slack
-	if (flat - pv).length() > (16.0 if str(best.name) == _dribbler else 10.0):
+	if not stolen and (flat - pv).length() > (16.0 if str(best.name) == _dribbler else 10.0):
 		_dribbler = ""
 		return v
 	_dribbler = str(best.name)
+	_last_holder = _dribbler
+	_last_holder_ms = Time.get_ticks_msec()
 	_lob_air = false
 	# each player chooses how far ahead the ball sits (looking down pulls it in)
 	var ahead := clampf(float(best.ball_distance), 0.3, DRIBBLE_DISTANCE)
@@ -331,6 +424,50 @@ func _dribble(v: Vector3, players: Node, delta: float) -> Vector3:
 		_steer_owner = 0
 	sleeping = false
 	return Vector3(flat.x, v.y, flat.z)
+
+
+# kicks that leave the ground get extra speed to make up for the stronger gravity
+func _loft_boost(dir: Vector3) -> float:
+	return lerpf(1.0, FASTER, clampf((dir.y - 0.04) / 0.1, 0.0, 1.0))
+
+
+# where a kick by this player would go, up to the first landing or wall. Same sums as _apply_kick.
+func predict_path(player: CharacterBody3D, direction: Vector3, power: float, curve: float) -> Dictionary:
+	var dir := direction.normalized()
+	var incoming := linear_velocity if multiplayer.is_server() else _target_vel
+	var along := incoming.dot(dir)
+	if along < 0.0:
+		incoming -= dir * along
+	var runner := Vector3(player.velocity.x, 0.0, player.velocity.z)
+	if multiplayer.is_server():
+		runner = _player_vel.get(player.name, Vector3.ZERO)
+	var v := (dir * clampf(power, 0.0, MAX_SPEED) + incoming * 0.25 + runner * 0.3).limit_length(MAX_SPEED)
+	v *= _loft_boost(dir)
+	var spin := clampf(curve, -1.0, 1.0) * CURVE_STRENGTH
+	var damp: float = linear_damp + float(ProjectSettings.get_setting("physics/3d/default_linear_damp", 0.1))
+	var step := 1.0 / Engine.physics_ticks_per_second
+	var p := global_position
+	var points := PackedVector3Array([p])
+	var space := get_world_3d().direct_space_state
+	for i in 360:
+		if spin != 0.0 and Vector2(v.x, v.z).length() >= 3.0:
+			v = v.rotated(Vector3.UP, -spin * FASTER * step)
+			spin *= exp(-CURVE_FADE * step)
+		v.y -= 9.8 * GRAVITY_SCALE * step
+		v *= 1.0 - damp * step
+		var next := p + v * step
+		var query := PhysicsRayQueryParameters3D.create(p, next, 1)
+		var hit := space.intersect_ray(query)
+		if v.y < 0.0 and next.y <= RADIUS:
+			points.append(p.lerp(next, clampf((p.y - RADIUS) / maxf(p.y - next.y, 0.001), 0.0, 1.0)))
+			return {"points": points, "lands": true}
+		if not hit.is_empty():
+			points.append(hit["position"])
+			break
+		p = next
+		if i % 3 == 2:
+			points.append(p)
+	return {"points": points, "lands": false}
 
 
 # true if this player may kick the ball: it is loose, or it is theirs
@@ -380,6 +517,10 @@ func bot_tackle(player: Node3D, direction: Vector3) -> void:
 func _apply_tackle(player: Node3D, direction: Vector3) -> void:
 	if player == null or player.global_position.distance_to(global_position) > 3.2:
 		return
+	# a second player tackles right after the first: nobody wins, the ball flies off
+	if _take_left > TAKE_TIME - CLASH_WINDOW and _dribbler != "" and _dribbler != str(player.name):
+		_clash(Vector3(direction.x, 0.0, direction.z).normalized())
+		return
 	if locked_for(str(player.name)) or lift_blocks(str(player.name)):
 		return
 	_lifter = ""
@@ -387,16 +528,84 @@ func _apply_tackle(player: Node3D, direction: Vector3) -> void:
 	if direction.length() < 0.001:
 		return
 	sleeping = false
-	linear_velocity = direction.normalized() * 9.0
+	var victim := _dribbler
+	if victim == "" and Time.get_ticks_msec() - _last_holder_ms < 1000:
+		victim = _last_holder
+	if victim != "" and victim != str(player.name):
+		var loser := get_node_or_null("../Players/" + victim)
+		if loser != null and loser.team_name() != player.team_name():
+			_block_tackle.rpc(victim)
+	_last_holder = str(player.name)
+	_last_holder_ms = Time.get_ticks_msec()
+	_take_dir = direction.normalized()
+	_take_left = TAKE_TIME
 	_lock_to(str(player.name))
-	_no_dribble = 0.35
-	_dribbler = ""
+	_lock_left = TAKE_TIME
+	_no_dribble = 0.0
+	_dribbler = str(player.name)
+	_lob_air = false
+	_end_ghost()
+	collision_mask = 1   # no player body can bounce the ball now
+	linear_velocity = _take_dir * 9.0
+	_pass_through.rpc(str(player.name))
 	_steer_owner = 0
 	_spin = 0.0
 	angular_velocity = Vector3.ZERO
 	_last_vel = linear_velocity
 	_sound_cooldown = 0.2
 	_play_sound.rpc("kick", 0.6)
+
+
+# host only: both tacklers hit it, send it where their slides add up
+func _clash(second_dir: Vector3) -> void:
+	var out := _take_dir + second_dir
+	if out.length() < 0.5:   # head-on: it squirts out to one side
+		out = _take_dir.cross(Vector3.UP) * (1.0 if randf() < 0.5 else -1.0)
+	out = out.normalized()
+	_take_left = 0.0
+	_dribbler = ""
+	_locker = ""
+	_no_dribble = 0.5   # stays loose for a moment
+	_steer_owner = 0
+	_spin = 0.0
+	sleeping = false
+	linear_velocity = out * 10.0 + Vector3.UP * 3.5
+	angular_velocity = Vector3.UP.cross(out) * 10.0 / RADIUS
+	_last_vel = linear_velocity
+	_sound_cooldown = 0.2
+	_play_sound.rpc("kick", 0.8)
+
+
+# server -> everyone: whoever controls that player (person or bot) has to wait
+@rpc("authority", "call_local", "reliable")
+func _block_tackle(victim_name: String) -> void:
+	var victim := get_node_or_null("../Players/" + victim_name)
+	if victim != null:
+		victim.slow_left = VICTIM_BLOCK
+		victim.slide_cooldown = maxf(victim.slide_cooldown, VICTIM_BLOCK)
+		victim._bot_slide_cd = maxf(victim._bot_slide_cd, VICTIM_BLOCK)
+
+
+# server -> everyone: the tackler slips through opponents for a moment
+@rpc("authority", "call_local", "reliable")
+func _pass_through(tackler_name: String) -> void:
+	_set_pass_through(tackler_name, true)
+	get_tree().create_timer(TAKE_TIME).timeout.connect(_set_pass_through.bind(tackler_name, false))
+
+
+func _set_pass_through(tackler_name: String, on: bool) -> void:
+	var tackler := get_node_or_null("../Players/" + tackler_name) as PhysicsBody3D
+	if tackler == null:
+		return
+	for other in get_node("../Players").get_children():
+		if other == tackler or other.team_name() == tackler.team_name():
+			continue
+		if on:
+			tackler.add_collision_exception_with(other)
+			other.add_collision_exception_with(tackler)
+		else:
+			tackler.remove_collision_exception_with(other)
+			other.remove_collision_exception_with(tackler)
 
 
 # server -> everyone: where the ball is
@@ -426,6 +635,10 @@ func _play_sound(sound: String, strength: float) -> void:
 	if not multiplayer.is_server() and multiplayer.get_remote_sender_id() == 1 and sound in ["kick", "shot"] and Time.get_ticks_msec() < _mute_echo_until:
 		_mute_echo_until = 0
 		return
+	if sound == "bounce":
+		squash(strength)
+	elif sound == "kick" or sound == "shot":
+		squash(strength * 0.6)
 	var sfx := get_node_or_null("../Sfx")
 	if sfx != null:
 		sfx.play_at(sound, global_position, strength)
@@ -471,6 +684,7 @@ func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, 
 	linear_velocity = (dir * pace + incoming * 0.25 + runner * 0.3).limit_length(MAX_SPEED)
 	if exact:
 		linear_velocity = dir * pace   # bot passes and shots go exactly where aimed
+	linear_velocity *= _loft_boost(dir)
 	_ignore_body(player)   # a ball kept close must not bounce off the kicker
 	sleeping = false
 	var flat_dir := Vector3(dir.x, 0.0, dir.z).normalized()
@@ -479,6 +693,8 @@ func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, 
 	_spin = clampf(curve, -1.0, 1.0) * CURVE_STRENGTH
 	_lob_air = dir.y > 0.5
 	_last_vel = linear_velocity
+	_take_left = 0.0
+	_last_holder = ""
 	_no_dribble = 0.45
 	_lifter = ""
 	_dribbler = ""
@@ -486,10 +702,10 @@ func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, 
 	_lock_to(str(player.name))
 	_steer_left = STEER_TIME
 	_turn_left = MAX_TURN
-	_lift_left = MAX_LIFT
+	_lift_left = MAX_LIFT * FASTER
 	_sound_cooldown = 0.2
 	player.show_kick.rpc(pace / 24.0, direction.y > 0.45)
-	_play_sound.rpc("shot" if pace >= 22.0 else "kick", clampf(pace / 26.0, 0.4, 1.0))
+	_play_sound.rpc("shot" if pace >= 22.0 else "kick", clampf(pace / 26.0, 0.4, 1.2))
 
 
 # kicker -> server: "I am still holding kick and moved the mouse"
@@ -509,10 +725,10 @@ func request_steer(mouse: Vector2) -> void:
 	v = v.rotated(Vector3.UP, -turn)
 	# mouse up lifts, mouse down dips
 	if global_position.y > RADIUS + 0.15:
-		var lift := clampf(-mouse.y * STEER_LIFT, -_lift_left, _lift_left)
+		var lift := clampf(-mouse.y * STEER_LIFT * FASTER, -_lift_left, _lift_left)
 		_lift_left -= absf(lift)
 		v.y += lift
-	linear_velocity = v.limit_length(MAX_SPEED)
+	linear_velocity = v.limit_length(MAX_SPEED * FASTER)
 	_last_vel = linear_velocity
 
 
@@ -539,9 +755,13 @@ func request_lift() -> void:
 	sleeping = false
 	# from right at the feet, drift it out in front so it doesn't rise through your body
 	var out := -player.global_transform.basis.z * maxf(0.9 - off.length(), 0.0) * 1.6
-	linear_velocity = Vector3(runner.x * 0.9 + out.x, LIFT_SPEED, runner.z * 0.9 + out.z)
+	linear_velocity = Vector3(runner.x * 0.9 + out.x, LIFT_SPEED * FASTER, runner.z * 0.9 + out.z)
 	_ignore_body(player)
-	angular_velocity = Vector3(randf_range(-3.0, 3.0), randf_range(-3.0, 3.0), randf_range(-3.0, 3.0))
+	# spin that matches the run, so the grass doesn't drag the ball away when it lands
+	var drift := Vector3(linear_velocity.x, 0.0, linear_velocity.z)
+	angular_velocity = Vector3.UP.cross(drift) / RADIUS + Vector3(randf_range(-1.0, 1.0), randf_range(-3.0, 3.0), randf_range(-1.0, 1.0))
+	_take_left = 0.0
+	_last_holder = ""
 	_no_dribble = 0.6
 	_dribbler = ""
 	_spin = 0.0
@@ -599,6 +819,8 @@ func _track_turn(player_name: String, vel: Vector3, delta: float) -> void:
 
 func reset_ball() -> void:
 	_end_ghost()
+	_take_left = 0.0
+	_last_holder = ""
 	_locker = ""
 	_lifter = ""
 	_steer_owner = 0

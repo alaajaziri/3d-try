@@ -25,6 +25,7 @@ var shell: Node3D
 var team_side := 1.0      # +1 orange room (+X), -1 blue room (-X)
 var twin: Node3D          # the blue room, driven by the orange one
 var gate: AnimatableBody3D
+var blocker: StaticBody3D   # closes the tunnel gap in the side wall
 var daylight: SpotLight3D
 var shaft_material: ShaderMaterial
 var lamps: Array[OmniLight3D] = []
@@ -79,6 +80,12 @@ func _process(delta: float) -> void:
 
 func _open_gate() -> void:
 	opened = true
+	# players who joined during the countdown may walk out too
+	var players: Node = get_tree().current_scene.players
+	if players != null:
+		for room in [self, twin]:
+			for p in players.get_children():
+				room.blocker.add_collision_exception_with(p)
 	var t := create_tween().set_parallel(true)
 	for room in [self, twin]:
 		t.tween_property(room.gate, "position:y", 4.4, 2.0).set_trans(Tween.TRANS_SINE)
@@ -111,7 +118,7 @@ func _wait_for_everyone(delta: float) -> void:
 		return
 	var inside := []
 	for p in main.players.get_children():
-		if absf(p.global_position.x) > main.PITCH_W / 2.0 - 0.5:
+		if absf(p.global_position.x) > main.PITCH_W / 2.0 - 0.5 and absf(p.global_position.z) < 3.0:
 			inside.append(p)
 	if not inside.is_empty() and open_time < 15.0:
 		return
@@ -119,6 +126,10 @@ func _wait_for_everyone(delta: float) -> void:
 		if p.is_multiplayer_authority():
 			p.to_kickoff()
 	crossed = true
+	# Everybody is out: the tunnel gap becomes solid for players too.
+	for room in [self, twin]:
+		for p in main.players.get_children():
+			room.blocker.remove_collision_exception_with(p)
 	if not headless:
 		portal_crossed.emit()
 	# the shutters drop, then both tunnels sink away
@@ -138,9 +149,10 @@ func _build_blocker() -> void:
 		old.free()
 	var body := StaticBody3D.new()
 	body.name = blocker_name
-	body.position = Vector3(team_side * (main.PITCH_W / 2.0 + 0.5), 1.3, 0.0)
+	body.position = Vector3(team_side * (main.PITCH_W / 2.0 + main.FENCE_OUT - 0.1 + 0.75), 1.3, 0.0)
 	_add_shape(body, Vector3(1.5, 2.6, 3.0))
 	main._add_world_node(body)
+	blocker = body
 	if main.players != null:
 		for p in main.players.get_children():
 			body.add_collision_exception_with(p)

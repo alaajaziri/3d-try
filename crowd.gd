@@ -51,7 +51,7 @@ func setup(pitch_w: float, pitch_l: float) -> void:
 	_build_spectators()
 
 
-func cheer(seconds: float = 3.5) -> void:
+func cheer(seconds: float = 4.2) -> void:
 	# Everybody jumps and throws their arms up, then settles down again.
 	if _crowd_material == null or not is_inside_tree():
 		return
@@ -296,7 +296,10 @@ void vertex() {
 
 	// a small idle bob for everyone, big bounces while cheering
 	v.y += 0.025 * (0.5 + 0.5 * sin(TIME * 2.4 + phase));
-	v.y += cheer * (0.10 + 0.28 * energy) * abs(sin(TIME * 8.5 + phase * 2.0));
+	// little hops all the time (each fan on their own beat), big jumps on a goal
+	float hop = max(0.0, sin(TIME * 5.0 + phase * 3.0));
+	v.y += (1.0 - cheer) * 0.22 * energy * hop;
+	v.y += cheer * (0.35 + 0.45 * energy) * abs(sin(TIME * 7.5 + phase * 2.0));
 
 	VERTEX = v;
 	NORMAL = n;

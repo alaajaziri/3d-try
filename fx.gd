@@ -2,9 +2,12 @@ extends Node3D
 # Visual effects: grass on slides, trail on fast shots, camera shake, confetti on goals.
 # Purely cosmetic and runs on every player's machine.
 
-const TRAIL_MIN_SPEED := 13.0   # ball speed (m/s) where the trail appears
-const TRAIL_TIME := 0.28        # how long the trail lasts (seconds)
-const TRAIL_COLOR := Color(1.0, 0.4, 0.04)
+const TRAIL_MIN_SPEED := 13.0   # a kick must reach this ball speed (m/s) to leave a trail
+const TRAIL_STOP_SPEED := 6.0   # the trail stops growing when the ball gets this slow
+const TRAIL_MAX_FLIGHT := 2.5   # longest time one shot keeps adding to the trail (seconds)
+const TRAIL_TIME := 2.0         # how long each bit of trail stays: bigger = longer trail
+const TRAIL_WIDTH := 0.22       # half width at the ball (metres)
+const TRAIL_COLOR := Color(1.0, 0.03, 0.02)
 const SHAKE_POWER := 0.11       # set to 0 to turn camera shake off
 const CONFETTI_AMOUNT := 450
 
@@ -15,6 +18,8 @@ var points: Array = []          # [position, time]
 var clock := 0.0
 var last_pos := Vector3.ZERO
 var speed := 0.0
+var shot_age := -1.0            # seconds since the last kick, -1 = no trail growing
+var shot_fast := false          # the kick got fast enough to count as a shot
 var sliders: Array = []         # [player, emitter, time left]
 var last_cam: Camera3D
 
@@ -83,6 +88,12 @@ func slide(player: Node3D) -> void:
 
 
 func hit(sound: String, pos: Vector3, strength: float) -> void:
+	if sound == "kick" or sound == "shot":
+		# a new kick starts a new trail right at the foot
+		points.clear()
+		points.append([pos, clock])
+		shot_age = 0.0
+		shot_fast = false
 	if (sound == "kick" or sound == "shot") and strength > 0.75:
 		_add_shake(strength * 0.85, pos)
 	elif sound == "post" or sound == "bar":
@@ -144,6 +155,7 @@ func _process(delta: float) -> void:
 		last_cam = cam
 	if cam != null:
 		var k := shake * shake * SHAKE_POWER
+		k += float(cam.get_meta("sprint_shake", 0.0))
 		cam.h_offset = randf_range(-k, k)
 		cam.v_offset = randf_range(-k, k)
 	shake = move_toward(shake, 0.0, delta * 3.2)
@@ -158,13 +170,22 @@ func _process(delta: float) -> void:
 	if moved > 6.0:   # the ball was reset, don't draw a line across the pitch
 		points.clear()
 		speed = 0.0
+		shot_age = -1.0
 		return
 	speed = lerpf(speed, moved / delta, 1.0 - exp(-10.0 * delta))
-	if speed > TRAIL_MIN_SPEED:
-		points.append([pos, clock])
+	if shot_age >= 0.0:
+		shot_age += delta
+		shot_fast = shot_fast or speed > TRAIL_MIN_SPEED
+		if not shot_fast and shot_age > 0.4:
+			points.clear()   # a soft touch or short pass: no trail
+			shot_age = -1.0
+		elif shot_age > TRAIL_MAX_FLIGHT or (shot_fast and speed < TRAIL_STOP_SPEED):
+			shot_age = -1.0   # shot is over: what is drawn fades away
+		elif points.is_empty() or points[-1][0].distance_to(pos) > 0.05:
+			points.append([pos, clock])
 	while not points.is_empty() and clock - points[0][1] > TRAIL_TIME:
 		points.pop_front()
-	if points.size() < 2 or points[0][0].distance_to(points[-1][0]) < 0.05:
+	if not shot_fast or points.size() < 2 or points[0][0].distance_to(points[-1][0]) < 0.05:
 		return
 	trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 	for i in points.size():
@@ -174,9 +195,10 @@ func _process(delta: float) -> void:
 		side = side.normalized() if side.length() > 0.0001 else Vector3.UP
 		var life: float = 1.0 - (clock - points[i][1]) / TRAIL_TIME
 		var c := TRAIL_COLOR
-		c.a = 0.95 * life
+		c.a = 0.95 * sqrt(life)   # the tail stays easy to see, so the curl shows
+		var width := TRAIL_WIDTH * (0.35 + 0.65 * life)
 		trail_mesh.surface_set_color(c)
-		trail_mesh.surface_add_vertex(points[i][0] + side * 0.28 * life)
+		trail_mesh.surface_add_vertex(points[i][0] + side * width)
 		trail_mesh.surface_set_color(c)
-		trail_mesh.surface_add_vertex(points[i][0] - side * 0.28 * life)
+		trail_mesh.surface_add_vertex(points[i][0] - side * width)
 	trail_mesh.surface_end()

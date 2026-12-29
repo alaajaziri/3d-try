@@ -185,18 +185,6 @@ def ceiling():
             for y in (0.2, 2.4):
                 cyl(s * 2.265, y, z, 0.025, 0.02, "gold", "x", 10)
         box(0, 3.22, z, 3.1, 0.05, 0.14, "ink", 0.012)   # lamp housing
-    for x in (-1.25, 1.25):   # air ducts
-        cyl(x, 3.3, 0.75, 0.11, 8.8, "metal", "z", 18)
-        for i in range(9):
-            cyl(x, 3.3, -3.0 + i * 0.95, 0.125, 0.045, "ink", "z", 18)
-    for i in range(19):   # bunting across the room, two strings
-        x = -1.8 + i * 0.2
-        for z in (2.74, -1.26):
-            y = 3.20 - 0.22 * (1 - (x / 1.9) ** 2)
-            flat([(x - 0.075, y), (x + 0.075, y), (x, y - 0.17)], z, 0.008,
-                 ("blue", "cream", "orange", "pink")[i % 4])
-            box(x, y + 0.004, z, 0.21, 0.01, 0.01, "ink", 0, rot=("z", math.atan(0.116 * x)))
-
 
 # ---------------------------------------------------------------- lockers
 def jersey(s, z, team):
@@ -225,17 +213,6 @@ def locker(s, z, team, glow):
     box(s * 1.85, 2.68, z, 0.02, 0.055, 1.56, team, 0.006)
     box(s * 1.98, 2.612, z, 0.06, 0.025, 1.34, "glow_w", 0.006)
     jersey(s, z, team)
-    # cubby: folded towels, bottle, ball
-    for k, mat in enumerate(["cream", team, "cream"]):
-        box(s * 2.13, 2.295 + k * 0.058, z - 0.45, 0.30, 0.055, 0.34, mat, 0.024)
-    cyl(s * 2.09, 2.37, z - 0.02, 0.055, 0.21, team, sides=14)
-    cyl(s * 2.09, 2.50, z - 0.02, 0.028, 0.05, "cream", sides=12)
-    if z == 0.6:
-        cyl(s * 2.1, 2.29, z + 0.43, 0.09, 0.05, "ink", sides=16)
-        cyl(s * 2.1, 2.36, z + 0.43, 0.02, 0.10, "gold", sides=10)
-        cyl(s * 2.1, 2.47, z + 0.43, 0.045, 0.13, "gold", sides=18, r2=0.11)
-    else:
-        ball(s * 2.12, 2.40, z + 0.43)
     # name plate
     box(s * 2.29, 1.02, z, 0.025, 0.12, 0.55, "cream", 0.01)
     box(s * 2.272, 1.02, z, 0.008, 0.035, 0.36, "ink", 0.003)
@@ -246,14 +223,6 @@ def locker(s, z, team, glow):
     for e in (-0.6, 0.6):
         box(s * 1.98, 0.24, z + e, 0.07, 0.47, 0.07, "metal", 0.012)
         box(s * 2.15, 0.10, z + e, 0.34, 0.05, 0.05, "metal", 0.01)
-    # boots under the bench
-    for k in (-0.34, -0.12, 0.2, 0.42):
-        bz = z + k + rng.uniform(-0.02, 0.02)
-        mat = team if k < 0 else "ink"
-        box(s * 2.12, 0.055, bz, 0.27, 0.07, 0.13, mat, 0.033)
-        box(s * 2.19, 0.115, bz, 0.12, 0.09, 0.12, mat, 0.04)
-        box(s * 2.12, 0.018, bz, 0.28, 0.022, 0.135, "cream", 0.008)
-
 
 # ---------------------------------------------------------------- back of the room
 def back_area():
@@ -276,28 +245,6 @@ def back_area():
     disc(0, 3.02, 4.985, 0.20, "cream", depth=0.02)
     box(0, 3.08, 4.975, 0.022, 0.13, 0.01, "ink", 0)
     box(0.045, 3.02, 4.975, 0.11, 0.025, 0.01, "ink", 0)
-    # ball rack (right)
-    for x in (1.55, 2.2):
-        for bz in (4.0, 4.9):
-            cyl(x, 0.55, bz, 0.025, 1.1, "metal")
-    for y in (0.22, 0.66, 1.08):
-        for x in (1.62, 2.13):
-            cyl(x, y, 4.45, 0.022, 0.94, "metal", "z", 10)
-        if y < 1.0:
-            for i in range(3):
-                ball(1.875, y + 0.19, 4.15 + i * 0.31, 0.145)
-    # drinks table and cooler (left)
-    box(-1.85, 0.72, 4.45, 0.75, 0.07, 1.05, "wood3", 0.025)
-    for x in (-2.15, -1.55):
-        for bz in (4.0, 4.9):
-            box(x, 0.35, bz, 0.06, 0.70, 0.06, "metal", 0.01)
-    cyl(-1.9, 1.01, 4.72, 0.19, 0.50, "orange", sides=20)
-    cyl(-1.9, 1.29, 4.72, 0.205, 0.07, "cream", sides=20)
-    cyl(-1.69, 0.88, 4.72, 0.025, 0.07, "ink", "x", 8)
-    for i in range(6):
-        bx, bz = -2.05 + (i % 3) * 0.17, 4.1 + (i // 3) * 0.19
-        cyl(bx, 0.87, bz, 0.045, 0.22, "blue" if i % 2 else "cream", sides=12)
-        cyl(bx, 1.0, bz, 0.022, 0.045, "ink", sides=10)
     for x in (-1.6, 1.6):   # wall sconces
         box(x, 2.2, 5.04, 0.16, 0.5, 0.06, "gold", 0.02)
         box(x, 2.2, 5.0, 0.09, 0.40, 0.04, "glow_w", 0.015)

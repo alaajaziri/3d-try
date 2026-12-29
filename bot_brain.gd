@@ -19,7 +19,7 @@ const PASS_TARGET_SPEED := 11.5
 const PASS_ROLL_FRICTION := 2.2
 const LOB_PASS_DISTANCE := 24.0
 const LOB_CLEARANCE_HEIGHT := 2.3
-const BALL_GRAVITY := 9.8
+const BALL_GRAVITY := 9.8 * 1.8   # same as GRAVITY_SCALE in soccer_ball.gd
 const PASS_MAX_POWER := 24.0
 const TRAP_SPEED := 7.5        # wanted ball speed relative to the receiver (dribble code needs < 10)
 const TRAP_LIMIT := 9.4        # ball-minus-receiver speed that can still be controlled (game limit 10)
@@ -70,6 +70,12 @@ var _hold := 0.0           # how long this bot has been dribbling
 var _stuck_pos := Vector3.ZERO
 var _stuck_time := 0.0
 var _chasing := false
+const ROLE_HOLD_DIST := 7.0    # ball this close: don't rotate to another role
+const COMMIT_DIST := 5.0       # ball this close and I'm nearest: go and get it
+const HOLD_TIME := 1.0         # how long the bot sticks with it
+var _role_hold := 0.0
+var _commit := 0.0
+var _has_role := false
 var _arrive := true        # slow down near the target (formation), not when going for the ball
 var _target := Vector3.ZERO
 var _face := Vector3.ZERO
@@ -85,6 +91,8 @@ func update(delta: float) -> void:
 	_kick_cd -= delta
 	_recover -= delta
 	_think_left -= delta
+	_role_hold -= delta
+	_commit -= delta
 	if _think_left <= 0.0:
 		_think_left = THINK_TIME + randf() * 0.05
 		_think()
@@ -127,8 +135,15 @@ func _think() -> void:
 	var members := mates.duplicate()
 	members.append(me)
 	var plan := _plan_for(a, members)
-	role = plan["roles"].get(str(me.name), "midfielder")
-	lane = plan["lanes"].get(str(me.name), -1.0)
+	# the ball is near me: keep playing my role for a moment instead of rotating
+	if _flat(me.global_position).distance_to(_flat(ball.global_position)) < ROLE_HOLD_DIST:
+		_role_hold = HOLD_TIME
+	if _role_hold <= 0.0 or not _has_role:
+		role = plan["roles"].get(str(me.name), "midfielder")
+		lane = plan["lanes"].get(str(me.name), -1.0)
+		_has_role = true
+	else:
+		_roles_prev[str(me.name)] = role
 
 	var d_me := my_pos.distance_to(ball_flat)
 	var d_mate := _nearest_dist(mates, ball_flat)
@@ -164,6 +179,12 @@ func _think() -> void:
 				continue
 		mate_time = minf(mate_time, _reach_time(ball, m))
 	_chasing = i_receive or (can_chase and my_time - (0.25 if _chasing else 0.0) <= mate_time)
+	# nearest to a close ball: commit to it, don't run off to a formation spot
+	var may_commit := _recover <= 0.0 and (i_receive or not receiver_live)
+	if may_commit and d_me < COMMIT_DIST and d_me <= d_mate + 0.3:
+		_commit = HOLD_TIME
+	if may_commit and _commit > 0.0 and d_me < ROLE_HOLD_DIST and d_me <= d_mate + 2.0:
+		_chasing = true
 	# never take the ball off a team mate's feet, and leave him the pass that is meant for him
 	var holder: String = ball._dribbler
 	if holder != "" and holder != str(me.name):
@@ -199,6 +220,17 @@ func _think() -> void:
 		_target = _clamp_pitch(ball_flat + dir * along)
 		_arrive = false
 		want_sprint = true
+		return
+	# 2 v 2: when we have the ball, my only team mate needs help up front
+	var supporting := mates.size() == 1 and not foe_ball and (team_ball or receiver_live or ours + 2.0 < d_foe)
+	if supporting:
+		var kept := role
+		role = "forward"   # only for picking the spot, my real role stays
+		_target = _formation_spot(a, ball_flat, ball_t, true, false, mates, foes)
+		role = kept
+		if my_pos.distance_to(ball_flat) < 24.0:
+			_face = ball_flat - my_pos   # ready for the pass
+		want_sprint = my_pos.distance_to(_target) > (4.0 if want_sprint_was else 7.0)
 		return
 	_target = _formation_spot(a, ball_flat, ball_t, team_ball, foe_ball, mates, foes)
 	var defending := false
@@ -545,7 +577,7 @@ func _lob_for(distance: float) -> Array:
 			var a: Array = LOBS[i - 1]
 			var b: Array = LOBS[i]
 			var k := clampf((distance - a[0]) / (b[0] - a[0]), 0.0, 1.0)
-			return [lerpf(a[1], b[1], k), lerpf(a[2], b[2], k)]
+			return [lerpf(a[1], b[1], k), lerpf(a[2], b[2], k) / 1.342]
 	return [16.0, 1.9]
 
 
@@ -612,7 +644,7 @@ func _intercept(ball, my_pos: Vector3, run_speed := 0.0) -> Vector3:
 		p += v * 0.1
 		if p.y < 0.32:
 			p.y = 0.32
-			v.y = -v.y * 0.5 if v.y < -2.0 else 0.0
+			v.y = ball.bounce_speed(-v.y)
 	return _clamp_ball(_flat(p))
 
 
@@ -799,7 +831,7 @@ func _clamp_pitch(v: Vector3) -> Vector3:
 
 # going for the ball: it can be right against a wall, so allow (almost) the whole pitch
 func _clamp_ball(v: Vector3) -> Vector3:
-	return Vector3(clampf(v.x, -20.2, 20.2), 0.0, clampf(v.z, -HALF_L + 0.8, HALF_L - 0.8))
+	return Vector3(clampf(v.x, -21.1, 21.1), 0.0, clampf(v.z, -HALF_L + 0.1, HALF_L - 0.1))
 
 
 func _nearest_dist(list: Array, from: Vector3) -> float:

@@ -41,10 +41,14 @@ var steer_button := ""        # kick button still held: "lmb", "rmb" or none
 var steer_left := 0.0
 var steer_mouse := Vector2.ZERO
 
+const LOB_UP := 0.78          # how steep the lob is
+const AIM_LINE := preload("res://aim_line.gd")
 const CHARGE_TIME := 0.75     # seconds of holding F for full power
 const COYOTE_TIME := 0.12     # can still jump just after leaving the ground
 const JUMP_BUFFER := 0.12     # jump pressed just before landing still counts
 var charging := false
+var lob_aiming := false        # right button held: the aiming line is showing
+var aim_line: Node3D
 var charge := 0.0
 var charge_bar: ProgressBar
 var charge_tab: Control
@@ -66,6 +70,8 @@ var exhausted := false
 var regen_delay := 0.0
 var slide_left := 0.0
 var slide_cooldown := 0.0
+const TACKLED_SPEED := 0.75   # share of normal speed right after being tackled
+var slow_left := 0.0
 var slide_dir := Vector3.ZERO
 var slide_hit := false
 var in_tunnel := false         # a bot still walking out of the ready room
@@ -119,6 +125,17 @@ func _ready() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		_build_stamina_bar()
 		_build_settings_menu()
+		aim_line = AIM_LINE.new()
+		add_child(aim_line)
+		var charge_sound = load("res://charge_sound.gd").new()
+		charge_sound.player = self
+		add_child(charge_sound)
+		var sprint_fx = load("res://sprint_fx.gd").new()
+		sprint_fx.player = self
+		add_child(sprint_fx)
+		var indicator = load("res://enemy_indicator.gd").new()
+		indicator.player = self
+		add_child(indicator)
 
 
 func _update_ball_distance() -> void:
@@ -593,6 +610,7 @@ func _show_pass_request() -> void:
 
 
 func _cancel_charge() -> void:
+	lob_aiming = false
 	charging = false
 	charge = 0.0
 	if charge_bar != null:
@@ -609,9 +627,40 @@ func _release_charge() -> void:
 
 # right click: a proper chip. Same steep angle every time, the further up you look, the further it flies.
 func _lob() -> void:
-	var aim := clampf((head.rotation.x + deg_to_rad(10.0)) / deg_to_rad(40.0), 0.0, 1.0)
-	if _kick(0.78, lerpf(12.0, 19.5, aim)):
+	if _kick(LOB_UP, _lob_power()):
 		punch = maxf(punch, 0.3)
+
+
+func _lob_power() -> float:
+	var aim := clampf((head.rotation.x + deg_to_rad(10.0)) / deg_to_rad(40.0), 0.0, 1.0)
+	return lerpf(12.0, 19.5, aim)
+
+
+func _kick_direction(up_amount: float) -> Vector3:
+	var forward := -global_transform.basis.z
+	forward.y = 0.0
+	return (forward.normalized() + Vector3.UP * up_amount).normalized()
+
+
+func _kick_curve() -> float:
+	var curve := 0.0
+	if Input.is_physical_key_pressed(KEY_X):
+		curve -= 1.0
+	if Input.is_physical_key_pressed(KEY_C):
+		curve += 1.0
+	return curve
+
+
+# the aiming line, redrawn every frame while the lob button is held
+func _process(_delta: float) -> void:
+	if aim_line == null:
+		return
+	var ball = get_node_or_null("../../Ball")
+	if not lob_aiming or ball == null or not _match_is_active() or ball.global_position.distance_to(global_position) > KICK_RANGE or not ball.can_play(str(name)):
+		aim_line.hide()
+		return
+	var path: Dictionary = ball.predict_path(self, _kick_direction(LOB_UP), _lob_power(), _kick_curve())
+	aim_line.show_path(path["points"], path["lands"])
 
 
 # middle click: pop the ball straight up, it only moves with you (the server decides the details)
@@ -676,6 +725,12 @@ func show_kick(power: float, lofted: bool) -> void:
 		animator.kick(power, lofted)
 
 
+# true when the ball touches the body or the outstretched legs of the slide
+func _slide_touches(off: Vector3, ball_radius: float) -> bool:
+	var along := clampf(off.dot(slide_dir), 0.0, 1.1)
+	return (off - slide_dir * along).length() < ball_radius + 0.4
+
+
 func _try_steal() -> void:
 	if slide_hit:
 		return
@@ -685,7 +740,7 @@ func _try_steal() -> void:
 	var off: Vector3 = ball.global_position - global_position
 	var height := off.y
 	off.y = 0.0
-	if off.length() < 1.9 and height < 1.3 and off.dot(slide_dir) > -0.3:
+	if height < 1.0 and _slide_touches(off, ball.RADIUS):
 		slide_hit = true
 		ball.request_tackle.rpc_id(1, slide_dir)
 
@@ -769,6 +824,7 @@ func _build_body(id: int) -> void:
 func _physics_process(delta: float) -> void:
 	if not is_multiplayer_authority():
 		return
+	slow_left -= delta
 	if is_bot:
 		_bot_physics(delta)
 		return
@@ -834,6 +890,8 @@ func _physics_process(delta: float) -> void:
 		_try_steal()
 	else:
 		var target_speed := sprint_speed if sprinting else speed
+		if slow_left > 0.0:
+			target_speed *= TACKLED_SPEED
 		var rate := accel if input_dir != Vector2.ZERO else accel * 1.4
 		if input_dir != Vector2.ZERO and Vector2(velocity.x, velocity.z).dot(Vector2(direction.x, direction.z)) < 0.0:
 			rate = accel * 1.8  # plant the foot and turn back quickly
@@ -906,6 +964,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	# While your shot is in the air, press and hold again to steer it.
 	if event.is_action_pressed("lmb"):
 		if not _try_steer("lmb"):
+			lob_aiming = false   # left click while aiming cancels the lob
 			charging = true
 			charge = 0.0
 			charge_bar.value = 0.0
@@ -914,7 +973,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		_release_charge()
 	elif event.is_action_pressed("rmb"):
 		if not _try_steer("rmb"):
-			_lob()
+			_cancel_charge()
+			lob_aiming = true    # hold to aim, let go to lob
+	elif lob_aiming and event.is_action_released("rmb"):
+		lob_aiming = false
+		_lob()
 	elif steer_button != "" and event.is_action_released(steer_button):
 		_stop_steer()
 	elif event.is_action_pressed("scroll_up"):
@@ -931,16 +994,9 @@ func _kick(up_amount: float, power: float) -> bool:
 		return false
 	if ball.global_position.distance_to(global_position) > KICK_RANGE or not ball.can_play(str(name)):
 		return false
-	var forward := -global_transform.basis.z
-	forward.y = 0.0
-	forward = forward.normalized()
-	var dir := (forward + Vector3.UP * up_amount).normalized()
+	var dir := _kick_direction(up_amount)
 	# The server decides: it checks the distance and moves the ball.
-	var curve := 0.0
-	if Input.is_physical_key_pressed(KEY_X):
-		curve -= 1.0
-	if Input.is_physical_key_pressed(KEY_C):
-		curve += 1.0
+	var curve := _kick_curve()
 	ball.predict_kick(dir, power)   # shows the shot now instead of after the round trip
 	ball.request_kick.rpc_id(1, dir, power, curve)
 	kick_window = STEER_TIME
@@ -993,6 +1049,8 @@ func _bot_physics(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= gravity * delta
 	var target_speed := BOT_SPRINT_SPEED if sprinting else BOT_SPEED
+	if slow_left > 0.0:
+		target_speed *= TACKLED_SPEED
 	# plant the foot to turn back, and brake harder than accelerating (same as a human player)
 	var rate := accel
 	if Vector2(velocity.x, velocity.z).dot(Vector2(dir.x, dir.z)) < 0.0:
@@ -1042,6 +1100,6 @@ func _bot_slide_hit() -> void:
 	var off: Vector3 = ball.global_position - global_position
 	var height := off.y
 	off.y = 0.0
-	if off.length() < 1.9 and height < 1.3 and off.dot(slide_dir) > -0.3:
+	if height < 1.0 and _slide_touches(off, ball.RADIUS):
 		slide_hit = true
 		ball.bot_tackle(self, slide_dir)

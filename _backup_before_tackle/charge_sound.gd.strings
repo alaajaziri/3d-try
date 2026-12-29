@@ -1,0 +1,66 @@
+extends Node
+# String sound for the shot power bar: plucks that climb while you charge,
+# then a short chord "sting" when the bar is full. Made in code, no sound files.
+# Only the local player has this node, so only you hear it.
+
+const VOLUME_DB := -10.0     # lower = quieter
+const STEPS := 8             # plucks from empty to full
+const RATE := 22050
+
+var player: CharacterBody3D
+var _pluck := AudioStreamPlayer.new()
+var _full := AudioStreamPlayer.new()
+var _last_step := -1
+var _was_full := false
+
+
+func _ready() -> void:
+	_pluck.stream = _make_strings([330.0], 0.22)
+	_full.stream = _make_strings([659.3, 830.6, 987.8], 0.55)   # bright major chord
+	for p in [_pluck, _full]:
+		p.volume_db = VOLUME_DB
+		p.max_polyphony = 3
+		add_child(p)
+
+
+func _process(_delta: float) -> void:
+	if not player.charging:
+		_last_step = -1
+		_was_full = false
+		return
+	var step := int(player.charge * STEPS)
+	if player.charge >= 1.0:
+		if not _was_full:
+			_was_full = true
+			_full.play()
+	elif step > _last_step:
+		_last_step = step
+		_pluck.pitch_scale = pow(2.0, step * 2.0 / 12.0)   # one whole tone higher each time
+		_pluck.play()
+
+
+# plucked string (Karplus-Strong): a burst of noise looped and softened until it rings out
+func _make_strings(notes: Array, seconds: float) -> AudioStreamWAV:
+	var count := int(RATE * seconds)
+	var mix := PackedFloat32Array()
+	mix.resize(count)
+	for note in notes:
+		var line := PackedFloat32Array()
+		line.resize(int(RATE / float(note)))
+		for i in line.size():
+			line[i] = randf_range(-1.0, 1.0)
+		for i in count:
+			var at := i % line.size()
+			var value := line[at]
+			line[at] = (value + line[(at + 1) % line.size()]) * 0.5 * 0.996
+			mix[i] += value / notes.size()
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i in count:
+		var fade := 1.0 - float(i) / count   # no click at the end
+		data.encode_s16(i * 2, int(clampf(mix[i] * fade, -1.0, 1.0) * 32000.0))
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = RATE
+	wav.data = data
+	return wav

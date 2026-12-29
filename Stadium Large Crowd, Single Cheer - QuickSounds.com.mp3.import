@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://napmm63dxek6"
+path="res://.godot/imported/Stadium Large Crowd, Single Cheer - QuickSounds.com.mp3-23d7787cb5a87e0f1cd229e5456e5e93.mp3str"
+
+[deps]
+
+source_file="res://Stadium Large Crowd, Single Cheer - QuickSounds.com.mp3"
+dest_files=["res://.godot/imported/Stadium Large Crowd, Single Cheer - QuickSounds.com.mp3-23d7787cb5a87e0f1cd229e5456e5e93.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

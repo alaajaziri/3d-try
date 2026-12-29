@@ -3,12 +3,18 @@ extends Node3D
 
 const PLAYER_SCENE := preload("res://soccer_player.tscn")
 const BALL_SCENE := preload("res://soccer_ball.tscn")
-const BARRIER_SCENE := preload("res://metal_barrier__game_ready__4k.glb")
+const BARRIER_SCENE := preload("res://models/barrier_iron.glb")
+const FLAG_BLUE := preload("res://models/corner_flag_blue.glb")
+const FLAG_ORANGE := preload("res://models/corner_flag_orange.glb")
+const SIDE_PANELS := 23   # odd, so the middle one is the tunnel opening
+const END_PANELS := 6
 const BOT_BRAIN_SCRIPT := preload("res://bot_brain.gd")
 const GLASS := preload("res://glass_ui.gd")
 
 const PITCH_W := 42.0   # size on X
 const PITCH_L := 70.0  # size on Z
+const GRASS_HALF := Vector2(22.45, 38.95)   # grass runs to the edge of the land (pitch_land.glb)
+const FENCE_OUT := 0.9   # railing distance outside the white lines; the invisible walls follow it
 const MARK := PITCH_L / 100.0  # scales the boxes, circle and spots with the pitch
 # Goal: the visible posts, bar and net use exactly the same sizes as their collision shapes.
 const GOAL_HALF := 4.0      # distance from the middle to the centre of each post
@@ -24,8 +30,11 @@ const READY_ROOM_SCRIPT := preload("res://ready_room.gd")
 const CROWD_SCRIPT := preload("res://crowd.gd")
 const BALL_LOCATOR := preload("res://ball_locator.gd")
 const DRONES := preload("res://drones.gd")
+const BIRDS := preload("res://birds.gd")
 const PITCH_LAND := preload("res://models/pitch_land.glb")
-const GRASS_TUFTS := 60000                   # more = thicker grass, but slower
+const ISLET_SCENES: Array[PackedScene] = [   # made by stands_blender/make_stands.py
+	preload("res://models/islet_a.glb"), preload("res://models/islet_b.glb"), preload("res://models/islet_c.glb")]
+const GRASS_TUFTS := 72000                   # more = thicker grass, but slower
 const CLOUD_WIND := Vector3(3.0, 0.0, 0.8)  # cloud speed in meters per second
 const CLOUD_WRAP := 165.0
 const TERRAIN_CLOUD_COUNT := 14
@@ -55,7 +64,7 @@ const UI_ORANGE := Color(0.96, 0.58, 0.28)
 const CONTROL_HINTS: Array = [
 	["WASD", "Move"], ["SHIFT", "Sprint"],
 	["SPACE", "Jump"], ["E", "Slide tackle"],
-	["LMB", "Pass / shoot (hold)"], ["RMB", "Lob"],
+	["LMB", "Pass / shoot (hold)"], ["RMB", "Lob (hold to aim)"],
 	["MMB", "Pop up"], ["X / C", "Curve left / right"],
 	["R", "Request a pass"], ["+ / -", "Bots (host)"],
 	["M", "Mute"], ["ESC", "Settings"],
@@ -378,105 +387,6 @@ func _on_fps_selected(limit: int) -> void:
 
 # ---------------------------------------------------------------- floating island
 
-func _island_ring_point(angle: float, half_w: float, half_l: float) -> Vector2:
-	# Squarish rounded-rectangle outline, so the island follows the pitch shape.
-	var c := cos(angle)
-	var s := sin(angle)
-	return Vector2(signf(c) * sqrt(absf(c)) * half_w, signf(s) * sqrt(absf(s)) * half_l)
-
-
-func _island_face_color(ring: int, rng: RandomNumberGenerator) -> Color:
-	var base: Color
-	if ring == 0:
-		base = Color(0.34, 0.58, 0.16)   # grassy lip
-	elif ring == 1:
-		base = Color(0.46, 0.34, 0.22)   # dirt band
-	else:
-		var k := clampf(float(ring - 2) / 3.0, 0.0, 1.0)
-		base = Color(0.50, 0.55, 0.64).lerp(Color(0.30, 0.34, 0.46), k)   # rock, darker towards the tip
-	var v := rng.randf_range(-0.05, 0.05)
-	return Color(clampf(base.r + v, 0.0, 1.0), clampf(base.g + v, 0.0, 1.0), clampf(base.b + v, 0.0, 1.0))
-
-
-func _island_tri(verts: Array, norms: Array, cols: Array, p0: Vector3, p1: Vector3, p2: Vector3, outward: Vector3, color: Color) -> void:
-	# Flat-shaded triangle: its own normal, wound so the outside faces out.
-	var out_dir := outward
-	if out_dir == Vector3.ZERO:
-		var cen := (p0 + p1 + p2) / 3.0
-		out_dir = Vector3(cen.x, 0.0, cen.z)
-	var n := (p2 - p0).cross(p1 - p0)
-	if n.dot(out_dir) < 0.0:
-		var tmp := p1
-		p1 = p2
-		p2 = tmp
-		n = -n
-	n = n.normalized()
-	for p in [p0, p1, p2]:
-		verts.append(p)
-		norms.append(n)
-		cols.append(color)
-
-
-func _make_island_mesh(half_w: float, half_l: float, depth: float, rng_seed: int) -> ArrayMesh:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = rng_seed
-	var sides := 32
-	var scales: Array[float] = [1.0, 0.97, 0.82, 0.62, 0.42, 0.22]
-	var drops: Array[float] = [0.0, 0.05, 0.2, 0.42, 0.68, 0.87]
-	var rings: Array = []
-	for r in range(scales.size()):
-		var ring: Array = []
-		for i in range(sides):
-			var angle := TAU * float(i) / float(sides)
-			var p := _island_ring_point(angle, half_w, half_l) * scales[r]
-			var wobble := 1.0
-			var y := -0.04 - depth * drops[r]
-			if r >= 1:
-				wobble = 1.0 + rng.randf_range(-0.06, 0.06)
-			if r >= 2:
-				y += rng.randf_range(-0.03, 0.03) * depth
-			ring.append(Vector3(p.x * wobble, y, p.y * wobble))
-		rings.append(ring)
-
-	var verts: Array = []
-	var norms: Array = []
-	var cols: Array = []
-	var center_top := Vector3(0.0, -0.04, 0.0)
-	var ring_count := rings.size()
-	for i in range(sides):
-		var j := (i + 1) % sides
-		# flat top, hidden under the pitch and visible around it
-		_island_tri(verts, norms, cols, center_top, rings[0][i], rings[0][j], Vector3.UP, Color(0.30, 0.55, 0.16))
-		for r in range(ring_count - 1):
-			var a: Vector3 = rings[r][i]
-			var b: Vector3 = rings[r][j]
-			var c: Vector3 = rings[r + 1][i]
-			var d: Vector3 = rings[r + 1][j]
-			_island_tri(verts, norms, cols, a, b, c, Vector3.ZERO, _island_face_color(r, rng))
-			_island_tri(verts, norms, cols, b, d, c, Vector3.ZERO, _island_face_color(r, rng))
-	var tip := Vector3(rng.randf_range(-0.8, 0.8), -depth, rng.randf_range(-0.8, 0.8))
-	for i in range(sides):
-		var j := (i + 1) % sides
-		_island_tri(verts, norms, cols, rings[ring_count - 1][i], rings[ring_count - 1][j], tip, Vector3.ZERO, _island_face_color(ring_count - 1, rng))
-
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(verts)
-	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(norms)
-	arrays[Mesh.ARRAY_COLOR] = PackedColorArray(cols)
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return mesh
-
-
-func _island_material() -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.vertex_color_is_srgb = true
-	m.roughness = 0.95
-	return m
-
-
 func _build_island() -> void:
 	# Just enough land for the pitch, plus a few small floating rocks.
 	# The stands float on their own pieces of land (see crowd.gd).
@@ -486,14 +396,13 @@ func _build_island() -> void:
 			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_add_world_node(land)
 
-	var mat := _island_material()
 	for f in ISLETS:
-		var islet := MeshInstance3D.new()
-		islet.mesh = _make_island_mesh(float(f[1]), float(f[2]), float(f[3]), int(f[4]))
-		islet.material_override = mat
+		var islet: Node3D = ISLET_SCENES[int(f[4]) % ISLET_SCENES.size()].instantiate()
 		islet.position = f[0]
 		islet.rotation.y = float(f[4]) * 0.7
-		islet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		islet.scale = Vector3(float(f[1]) / 5.0, float(f[3]) / 8.0, float(f[2]) / 4.5)
+		for mesh in islet.find_children("*", "MeshInstance3D", true, false):
+			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_add_world_node(islet)
 
 
@@ -579,6 +488,16 @@ func _build_menu() -> void:
 	menu.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(menu)
 	menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	# Test arena, top right (under the FPS tab): straight onto the pitch, alone and offline
+	var test_btn := GLASS.PillButton.new("TEST ARENA", "mint", 20, "ball")
+	menu.add_child(test_btn)
+	test_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	test_btn.offset_left = -256
+	test_btn.offset_right = -16
+	test_btn.offset_top = 80
+	test_btn.offset_bottom = 136
+	test_btn.pressed.connect(_on_test_pressed)
 
 	# Title, top centre
 	var title_box := VBoxContainer.new()
@@ -878,6 +797,48 @@ func _on_host_pressed(use_upnp: bool) -> void:
 	busy = false
 
 
+# ---------------------------------------------------------------- test arena
+
+func _on_test_pressed() -> void:
+	if world_built or busy:
+		return
+	_commit_name()
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()   # you are the host, nobody can join
+	match_minutes = 60
+	goal_limit = 0
+	hud_info = "TEST ARENA"
+	_start_world()
+	menu.hide()
+	lobby.host_opened()
+	lobby.teams[1] = "blue"
+	lobby.started = true
+	bot_adjustment = 1 - TEAM_SIZE * 2   # cancels the automatic team filling: start with no bots
+	lobby._push()
+	_add_player(1)
+	_begin_match()
+	_build_test_panel()
+
+
+func _build_test_panel() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 30   # above the Esc settings menu, so the buttons stay clickable
+	_add_world_node(layer)
+	var box := VBoxContainer.new()
+	box.theme = _make_menu_theme()
+	box.add_theme_constant_override("separation", 8)
+	layer.add_child(box)
+	box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	box.offset_left = -216
+	box.offset_right = -16
+	box.offset_top = 80
+	for item in [["+ BOT", _adjust_bots.bind(1)], ["- BOT", _adjust_bots.bind(-1)], ["EXIT TEST", _return_to_menu.bind("")]]:
+		var button := GLASS.PillButton.new(item[0], "mint", 18)
+		button.custom_minimum_size = Vector2(200, 46)
+		button.pressed.connect(item[1], CONNECT_DEFERRED)
+		box.add_child(button)
+	box.add_child(GLASS.Pastel.label("Esc to click, or keys + / -", 13, Color.WHITE, 600, 4, HORIZONTAL_ALIGNMENT_CENTER))
+
+
 # ---------------------------------------------------------------- network events
 
 func _on_peer_connected(id: int) -> void:
@@ -959,7 +920,7 @@ func _clear_ready_room() -> void:
 func _on_portal_crossed() -> void:
 	# The ball is already held in by the tunnel blocker; this only restores the fence.
 	for x_sign in [-1.0, 1.0]:
-		_add_barrier(Vector3(x_sign * (PITCH_W / 2.0 + 0.35), 0.0, 0.0), PI / 2.0)
+		_add_barrier(Vector3(x_sign * (PITCH_W / 2.0 + FENCE_OUT), 0.0, 0.0), PI / 2.0, (PITCH_L + 2.0 * FENCE_OUT) / SIDE_PANELS)
 		portal_barriers.append(world_nodes.back())
 
 
@@ -1391,6 +1352,8 @@ func _build_environment() -> void:
 	var drones := DRONES.new()   # floodlights for the night sky
 	drones.day_night = day_night
 	_add_world_node(drones)
+	if not is_dedicated_server:
+		_add_world_node(BIRDS.new())
 
 
 func _build_cloud_layer() -> void:
@@ -1623,14 +1586,14 @@ func _build_grass_blades() -> void:
 	var tuft := ArrayMesh.new()
 	tuft.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
-	var half_w := PITCH_W / 2.0 - 0.25
-	var half_l := PITCH_L / 2.0 - 0.25
+	var half_w := GRASS_HALF.x - 0.2
+	var half_l := GRASS_HALF.y - 0.2
 	var transforms: Array[Transform3D] = []
 	var attempts := 0
 	while transforms.size() < GRASS_TUFTS and attempts < GRASS_TUFTS * 2:
 		attempts += 1
 		var p := Vector2(rng.randf_range(-half_w, half_w), rng.randf_range(-half_l, half_l))
-		if _near_marking(p):
+		if _near_marking(p) or (p.abs() - (GRASS_HALF - Vector2(1.4, 1.4))).max(Vector2.ZERO).length() > 1.25:
 			continue
 		var blade_basis := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(1.0, rng.randf_range(0.7, 1.25), 1.0))
 		transforms.append(Transform3D(blade_basis, Vector3(p.x, 0.0, p.y)))
@@ -1641,7 +1604,7 @@ func _build_grass_blades() -> void:
 	mm.instance_count = transforms.size()
 	for i in range(transforms.size()):
 		mm.set_instance_transform(i, transforms[i])
-	mm.custom_aabb = AABB(Vector3(-PITCH_W / 2.0, -0.1, -PITCH_L / 2.0), Vector3(PITCH_W, 0.8, PITCH_L))
+	mm.custom_aabb = AABB(Vector3(-GRASS_HALF.x, -0.1, -GRASS_HALF.y), Vector3(GRASS_HALF.x * 2.0, 0.8, GRASS_HALF.y * 2.0))
 
 	var material := ShaderMaterial.new()
 	material.shader = load("res://grass_blades.gdshader") as Shader
@@ -1660,7 +1623,7 @@ func _near_marking(p: Vector2) -> bool:
 	var m := 0.34
 	if absf(absf(p.x) - hw) < m or absf(absf(p.y) - hl) < m:
 		return true
-	if absf(p.y) < m:
+	if absf(p.y) < m and absf(p.x) < hw:
 		return true
 	var d := p.length()
 	if d < 0.45 or absf(d - (9.15 * MARK)) < m:
@@ -1669,10 +1632,10 @@ func _near_marking(p: Vector2) -> bool:
 	if absf(corner - 1.0) < m:
 		return true
 	var dz := hl - absf(p.y)
-	if dz < (16.5 * MARK) + m and absf(p.x) < (20.15 * MARK) + m:
+	if dz >= 0.0 and dz < (16.5 * MARK) + m and absf(p.x) < (20.15 * MARK) + m:
 		if absf(absf(p.x) - (20.15 * MARK)) < m or absf(dz - (16.5 * MARK)) < m:
 			return true
-	if dz < (5.5 * MARK) + m and absf(p.x) < (9.16 * MARK) + m:
+	if dz >= 0.0 and dz < (5.5 * MARK) + m and absf(p.x) < (9.16 * MARK) + m:
 		if absf(absf(p.x) - (9.16 * MARK)) < m or absf(dz - (5.5 * MARK)) < m:
 			return true
 	var spot := Vector2(0.0, signf(p.y) * (hl - (11.0 * MARK)))
@@ -1725,12 +1688,12 @@ func _build_pitch() -> void:
 	var wall_h := 20.0
 
 	# A simple collision floor with a separate shaded grass surface.
-	_add_box(Vector3(0, -0.5, 0), Vector3(PITCH_W, 1.0, PITCH_L), grass, false, true)
+	_add_box(Vector3(0, -0.5, 0), Vector3(PITCH_W + 2.4, 1.0, PITCH_L + 2.4), grass, false, true)
 	if not is_dedicated_server:
 		var grass_surface := MeshInstance3D.new()
 		grass_surface.name = "GrassSurface"
 		var grass_plane := PlaneMesh.new()
-		grass_plane.size = Vector2(PITCH_W, PITCH_L)
+		grass_plane.size = GRASS_HALF * 2.0
 		grass_surface.mesh = grass_plane
 		grass_surface.position.y = 0.008
 		var grass_material := ShaderMaterial.new()
@@ -1747,11 +1710,12 @@ func _build_pitch() -> void:
 	# End walls start exactly at the goal posts, so the ball hits a post, the bar or a wall,
 	# never an invisible gap. Above the goal opening a wall keeps the ball in play too.
 	var wall_x0 := GOAL_HALF + GOAL_R
-	var wall_w := hw + 1.25 - wall_x0
+	var wall_w := hw + FENCE_OUT + 1.4 - wall_x0
 	for end_sign in [-1.0, 1.0]:
-		var end_z: float = end_sign * (hl + GOAL_R + 0.75)
+		var end_z: float = end_sign * (hl + GOAL_R + 0.75)   # above the goal
+		var fence_z: float = end_sign * (hl + FENCE_OUT - 0.1 + 0.75)
 		for side in [-1.0, 1.0]:
-			_add_box(Vector3(side * (wall_x0 + wall_w / 2.0), wall_h / 2.0, end_z), Vector3(wall_w, wall_h, 1.5), white, false, true)
+			_add_box(Vector3(side * (wall_x0 + wall_w / 2.0), wall_h / 2.0, fence_z), Vector3(wall_w, wall_h, 1.5), white, false, true)
 		var over_h := wall_h - (GOAL_H + GOAL_R)
 		_add_box(Vector3(0, GOAL_H + GOAL_R + over_h / 2.0, end_z), Vector3(wall_x0 * 2.0, over_h, 1.5), white, false, true)
 	# both touch lines have a gap in the middle for a team tunnel
@@ -1760,7 +1724,7 @@ func _build_pitch() -> void:
 	var side_segment_length := (side_wall_length - portal_gap_width) / 2.0
 	var side_segment_offset := (side_wall_length + portal_gap_width) / 4.0
 	for x_sign in [-1.0, 1.0]:
-		var side_wall_x: float = x_sign * (hw + 0.5)
+		var side_wall_x: float = x_sign * (hw + FENCE_OUT - 0.1 + 0.75)
 		_add_box(Vector3(side_wall_x, wall_h / 2.0, -side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
 		_add_box(Vector3(side_wall_x, wall_h / 2.0, side_segment_offset), Vector3(1.5, wall_h, side_segment_length), white, false, true)
 		_add_box(Vector3(side_wall_x, (2.6 + wall_h) / 2.0, 0), Vector3(1.5, wall_h - 2.6, portal_gap_width), white, false, true)
@@ -2039,32 +2003,47 @@ func _add_net_side(x: float, line_z: float, s: float, side: float, material: Mat
 
 
 func _build_barriers() -> void:
-	# The playable version uses the simple generated pitch. The metal rails are
-	# visual edging; invisible box colliders in _build_pitch keep the ball in play.
-	var barrier_scene := BARRIER_SCENE
-	if barrier_scene == null:
-		return
-	var segment_length := 3.0
-	var side_count := int(PITCH_L / segment_length)
-	for i in range(side_count):
-		var z := -((side_count - 1) * segment_length) / 2.0 + i * segment_length
-		if not is_zero_approx(z):
-			_add_barrier(Vector3(-PITCH_W / 2.0 - 0.35, 0.0, z), PI / 2.0)
-			_add_barrier(Vector3(PITCH_W / 2.0 + 0.35, 0.0, z), PI / 2.0)
-	var end_count := int((PITCH_W - 8.0) / segment_length / 2.0)
-	for i in range(end_count):
-		var x := -PITCH_W / 2.0 + segment_length / 2.0 + i * segment_length
-		_add_barrier(Vector3(x, 0.0, -PITCH_L / 2.0 - 0.35), 0.0)
-		_add_barrier(Vector3(-x, 0.0, -PITCH_L / 2.0 - 0.35), 0.0)
-		_add_barrier(Vector3(x, 0.0, PITCH_L / 2.0 + 0.35), 0.0)
-		_add_barrier(Vector3(-x, 0.0, PITCH_L / 2.0 + 0.35), 0.0)
+	# The boards are visual edging; invisible box colliders in _build_pitch keep
+	# players and ball in play (the tunnel gap is closed by the ready room blocker).
+	if not is_dedicated_server:
+		_build_pitch_props()
+	# one straight, closed line: corner to corner on the sides, post to corner on the ends
+	var x := PITCH_W / 2.0 + FENCE_OUT
+	var z := PITCH_L / 2.0 + FENCE_OUT
+	var side_length := 2.0 * z / SIDE_PANELS
+	for i in range(SIDE_PANELS):
+		if i == SIDE_PANELS / 2:
+			continue   # the tunnel: filled once everybody has walked out
+		var pz := -z + side_length * (i + 0.5)
+		_add_barrier(Vector3(-x, 0.0, pz), PI / 2.0, side_length)
+		_add_barrier(Vector3(x, 0.0, pz), PI / 2.0, side_length)
+	var post := GOAL_HALF + GOAL_R
+	var end_length := (x - post) / END_PANELS
+	for i in range(END_PANELS):
+		var px := post + end_length * (i + 0.5)
+		for sx in [-1.0, 1.0]:
+			for sz in [-1.0, 1.0]:
+				_add_barrier(Vector3(sx * px, 0.0, sz * z), 0.0, end_length)
 
 
-func _add_barrier(pos: Vector3, yaw: float) -> void:
-	var barrier := BARRIER_SCENE.instantiate()
+func _add_barrier(pos: Vector3, yaw: float, length: float) -> void:
+	var barrier: Node3D = BARRIER_SCENE.instantiate()
 	barrier.position = pos
 	barrier.rotation.y = yaw
+	barrier.scale.x = length / 3.0   # the model is 3 m from post to post
 	_add_world_node(barrier)
+
+
+# Corner flags. They sit outside the invisible walls, so they need no collision.
+func _build_pitch_props() -> void:
+	for sz in [-1.0, 1.0]:
+		var flag_scene: PackedScene = FLAG_BLUE if sz < 0.0 else FLAG_ORANGE
+		for sx in [-1.0, 1.0]:
+			var flag: Node3D = flag_scene.instantiate()
+			flag.position = Vector3(sx * PITCH_W / 2.0, 0.0, sz * PITCH_L / 2.0)   # on the white corner
+			flag.rotation.y = atan2(sz, sx)   # cloth faces the pitch
+			flag.scale = Vector3.ONE * 1.25
+			_add_world_node(flag)
 
 
 func _disable_scene_collisions(node: Node) -> void:

@@ -9,3 +9,15 @@ _ui_backup_*/
 *.psd
 *.bak
 *.before-*
+
+# not needed by the server
+_backup_*
+_unused
+_ui_*
+RailRats_Demo_v2
+*_blender
+video
+.vscode
+**/*.blend
+**/*.blend.import
+**/*.zip

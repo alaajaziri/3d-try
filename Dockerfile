@@ -30,7 +30,7 @@ RUN curl -fsSL "https://github.com/godotengine/godot/releases/download/${GODOT_V
 	&& rm /tmp/godot.zip
 
 COPY . /app
-RUN godot --headless --editor --path /app --quit
+RUN timeout 600 godot --headless --path /app --import
 
 ENV PORT=10000
 CMD ["godot", "--headless", "--path", "/app"]

@@ -226,6 +226,8 @@ var _sim := Vector3.ZERO   # where this PC thinks the ball is
 var _fix := Vector3.ZERO   # correction still being smoothed out
 var _mode := -1
 var _kick_ms := 0
+var _feet_vel := Vector3.ZERO   # my dribble, simulated on this PC
+var _feet_run := Vector3.ZERO
 var _mute_echo_until := 0
 var _history: Array[Vector3] = []   # host: where the ball was during the last LAG_WINDOW
 var _pred_spin := 0.0
@@ -310,7 +312,21 @@ func _client_move(delta: float) -> void:
 		_sim = _inside_pitch(_sim)
 	elif mode == 2:
 		_lead = 0.0
-		_sim = feet if switched else _sim.lerp(feet, 1.0 - exp(-20.0 * delta))
+		# the same push as _dribble on the host, so it has the same weight, but it uses
+		# where my player is now, so the network adds nothing
+		var me := _local_player()
+		var run := Vector3(me.velocity.x, 0.0, me.velocity.z).limit_length(20.0)
+		if switched:
+			_sim = global_position
+			_feet_vel = Vector3(_target_vel.x, 0.0, _target_vel.z)
+			_feet_run = run
+		_feet_run = _feet_run.lerp(run, 1.0 - pow(0.65, delta * 60.0))
+		var pull: Vector3 = feet - _sim
+		pull.y = 0.0
+		_feet_vel = _feet_vel.lerp(_feet_run + pull * 8.0, 1.0 - exp(-DRIBBLE_GRIP * delta))
+		_sim += _feet_vel * delta
+		_sim.y = lerpf(_sim.y, feet.y, 1.0 - exp(-12.0 * delta))
+		_sim = _inside_pitch(_sim)
 	else:
 		var t := minf(_snap_age, 0.1) + _lead
 		_lead = move_toward(_lead, 0.0, delta * 0.25)

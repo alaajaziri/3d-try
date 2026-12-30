@@ -238,7 +238,7 @@ var _pred_delay := 0.0    # how long the server took to confirm our kick (0 = no
 
 # called on the kicker's own PC: move the ball and play the sound right away
 func predict_kick(direction: Vector3, power: float, curve: float = 0.0) -> void:
-	if multiplayer.is_server() or direction.length() < 0.001:
+	if multiplayer.is_server() or P2P.active or direction.length() < 0.001:   # direct links are fast: no guessing
 		return
 	var pace := clampf(power, 0.0, MAX_SPEED)
 	_pred_dir = direction.normalized()
@@ -346,7 +346,7 @@ func _local_player() -> CharacterBody3D:
 
 # while I keep the ball, it is drawn in front of my own player so it follows with no delay
 func _feet_goal():
-	if _dribbler != str(multiplayer.get_unique_id()):
+	if P2P.active or _dribbler != str(multiplayer.get_unique_id()):
 		return null
 	var me := _local_player()
 	if me == null or me.global_position.distance_to(_target_pos) > 4.0:

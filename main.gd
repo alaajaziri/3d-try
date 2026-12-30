@@ -77,6 +77,7 @@ var moon_model: MeshInstance3D
 var menu_orbit := 0.0
 var scenery_built := false
 var ip_edit: LineEdit
+var code_edit: LineEdit
 var name_edit: LineEdit
 var status: Label
 var hud: Label
@@ -614,6 +615,27 @@ func _build_menu() -> void:
 		_on_join_pressed())
 	column.add_child(render_btn)
 
+	# play directly with friends (WebRTC): one hosts, the others type the room code
+	var online_row := HBoxContainer.new()
+	online_row.add_theme_constant_override("separation", 10)
+	column.add_child(online_row)
+	var online_btn := GLASS.PillButton.new("HOST ONLINE", "primary", 18)
+	online_btn.custom_minimum_size = Vector2(170, 52)
+	online_btn.pressed.connect(_on_online_host_pressed)
+	online_row.add_child(online_btn)
+	code_edit = LineEdit.new()
+	code_edit.placeholder_text = "CODE"
+	code_edit.max_length = 5
+	code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_edit.text_submitted.connect(func(_text: String): _on_online_join_pressed())
+	online_row.add_child(code_edit)
+	var code_btn := GLASS.PillButton.new("JOIN", "outline", 15)
+	code_btn.custom_minimum_size = Vector2(80, 52)
+	code_btn.pressed.connect(_on_online_join_pressed)
+	online_row.add_child(code_btn)
+	P2P.ready_to_start.connect(_on_p2p_ready)
+	P2P.failed.connect(_on_p2p_failed)
+
 	var quit_btn := GLASS.PillButton.new("QUIT", "text", 18)
 	quit_btn.text_color = GLASS.Pastel.CORAL
 	quit_btn.custom_minimum_size = Vector2(0, 36)
@@ -795,6 +817,54 @@ func _on_host_pressed(use_upnp: bool) -> void:
 	menu.hide()
 	lobby.host_opened()
 	busy = false
+
+
+# ---------------------------------------------------------------- online, player to player
+
+func _on_online_host_pressed() -> void:
+	if world_built or busy:
+		return
+	busy = true
+	_commit_name()
+	match_minutes = time_limit_option.get_selected_id()
+	goal_limit = goal_limit_option.get_selected_id()
+	status.text = "Creating a room... (the first time can take a minute)"
+	P2P.host()
+
+
+func _on_online_join_pressed() -> void:
+	if world_built or busy:
+		return
+	if code_edit.text.strip_edges().length() != 5:
+		status.text = "Type the 5 character room code."
+		return
+	busy = true
+	_commit_name()
+	join_started_ms = Time.get_ticks_msec()
+	status.text = "Looking for the room..."
+	P2P.join(code_edit.text)
+
+
+func _on_p2p_ready(code: String) -> void:
+	busy = false
+	if P2P.hosting:
+		DisplayServer.clipboard_set(code)
+		hud_info = "ROOM CODE: %s  (copied)" % code
+		_start_world()
+		menu.hide()
+		lobby.host_opened()
+	else:
+		hud_info = "Room %s" % code
+		status.text = "Connecting to the host..."
+		_start_world()
+
+
+func _on_p2p_failed(message: String) -> void:
+	busy = false
+	if world_built:
+		_return_to_menu.call_deferred(message)
+	else:
+		status.text = message
 
 
 # ---------------------------------------------------------------- test arena

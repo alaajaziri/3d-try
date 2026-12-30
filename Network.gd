@@ -89,7 +89,8 @@ func is_websocket_address(address: String) -> bool:
 
 
 func leave() -> void:
-	if multiplayer.multiplayer_peer is ENetMultiplayerPeer or multiplayer.multiplayer_peer is WebSocketMultiplayerPeer:
+	P2P.close()
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer or multiplayer.multiplayer_peer is WebSocketMultiplayerPeer or multiplayer.multiplayer_peer is WebRTCMultiplayerPeer:
 		multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = null
 

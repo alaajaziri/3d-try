@@ -129,7 +129,7 @@ func _on_net_update() -> void:
 func _smooth_remote() -> void:
 	if _net_snaps.is_empty():
 		return
-	var t := Time.get_ticks_usec() / 1000000.0 - NET_DELAY
+	var t := Time.get_ticks_usec() / 1000000.0 - (0.05 if P2P.active else NET_DELAY)
 	while _net_snaps.size() > 1 and float(_net_snaps[1][0]) <= t:
 		_net_snaps.pop_front()
 	var a: Array = _net_snaps[0]

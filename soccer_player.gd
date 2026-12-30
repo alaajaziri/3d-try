@@ -165,6 +165,7 @@ func _update_steer(delta: float) -> void:
 		_stop_steer()
 		return
 	if steer_mouse != Vector2.ZERO:
+		ball.predict_steer(steer_mouse)
 		ball.request_steer.rpc_id(1, steer_mouse)
 		steer_mouse = Vector2.ZERO
 
@@ -997,7 +998,7 @@ func _kick(up_amount: float, power: float) -> bool:
 	var dir := _kick_direction(up_amount)
 	# The server decides: it checks the distance and moves the ball.
 	var curve := _kick_curve()
-	ball.predict_kick(dir, power)   # shows the shot now instead of after the round trip
+	ball.predict_kick(dir, power, curve)   # shows the shot now instead of after the round trip
 	ball.request_kick.rpc_id(1, dir, power, curve)
 	kick_window = STEER_TIME
 	return true

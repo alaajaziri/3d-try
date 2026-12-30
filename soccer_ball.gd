@@ -219,20 +219,41 @@ var _pred_time := 0.0
 var _pred_vel := Vector3.ZERO
 var _pred_dir := Vector3.ZERO
 var _mute_echo_until := 0
+var _pred_spin := 0.0
+var _pred_turn := 0.0     # steering left, same limits as the server
+var _pred_lift := 0.0
+var _pred_delay := 0.0    # how long the server took to confirm our kick (0 = not yet)
 
 
 # called on the kicker's own PC: move the ball and play the sound right away
-func predict_kick(direction: Vector3, power: float) -> void:
+func predict_kick(direction: Vector3, power: float, curve: float = 0.0) -> void:
 	if multiplayer.is_server() or direction.length() < 0.001:
 		return
 	var pace := clampf(power, 0.0, MAX_SPEED)
 	_pred_dir = direction.normalized()
 	_pred_vel = _pred_dir * pace * _loft_boost(_pred_dir)
 	_pred_left = 0.8   # give up if the server never confirms
+	_pred_spin = clampf(curve, -1.0, 1.0) * CURVE_STRENGTH
+	_pred_turn = MAX_TURN
+	_pred_lift = MAX_LIFT * FASTER
+	_pred_delay = 0.0
 	_pred_time = 0.0
 	_lead = 0.0
 	_play_sound("shot" if pace >= 22.0 else "kick", clampf(pace / 26.0, 0.4, 1.2))
 	_mute_echo_until = Time.get_ticks_msec() + 1000   # don't play it twice
+
+
+# kicker's own PC: bend our predicted shot right away (same sums as request_steer)
+func predict_steer(mouse: Vector2) -> void:
+	if multiplayer.is_server() or _pred_left <= 0.0:
+		return
+	var turn := clampf(mouse.x * STEER_TURN, -_pred_turn, _pred_turn)
+	_pred_turn -= absf(turn)
+	_pred_vel = _pred_vel.rotated(Vector3.UP, -turn)
+	if global_position.y > RADIUS + 0.15:
+		var lift := clampf(-mouse.y * STEER_LIFT * FASTER, -_pred_lift, _pred_lift)
+		_pred_lift -= absf(lift)
+		_pred_vel.y += lift
 
 
 func _client_move(delta: float) -> void:
@@ -242,12 +263,25 @@ func _client_move(delta: float) -> void:
 	if _pred_left > 0.0:
 		_pred_left -= delta
 		_pred_time += delta
+		if _pred_spin != 0.0 and Vector2(_pred_vel.x, _pred_vel.z).length() >= 3.0:
+			var grip := 0.55 if pos.y < RADIUS + 0.08 else FASTER
+			_pred_vel = _pred_vel.rotated(Vector3.UP, -_pred_spin * grip * delta)
+			_pred_spin *= exp(-CURVE_FADE * delta)
 		_pred_vel.y -= 9.8 * GRAVITY_SCALE * delta
+		_pred_vel *= 1.0 - (linear_damp + 0.1) * delta
+		if pos.y < RADIUS + 0.08:
+			var flat := Vector3(_pred_vel.x, 0.0, _pred_vel.z).move_toward(Vector3.ZERO, ROLL_FRICTION * delta)
+			_pred_vel = Vector3(flat.x, _pred_vel.y, flat.z)
 		pos += _pred_vel * delta
 		if pos.y < RADIUS:
 			pos.y = RADIUS
 			_pred_vel.y = bounce_speed(absf(_pred_vel.y))
 		pos = _inside_pitch(pos)
+		# confirmed and the steering time is over: go back to following the server
+		if _pred_delay > 0.0 and _pred_time >= maxf(STEER_TIME, _pred_delay) + 0.1:
+			_end_prediction()
+	elif _draw_at_my_feet(delta):
+		return
 	else:
 		var t := minf(_snap_age, 0.1) + _lead
 		_lead = move_toward(_lead, 0.0, delta * 0.25)
@@ -259,6 +293,32 @@ func _client_move(delta: float) -> void:
 		pos = goal if pos.distance_to(goal) > 12.0 else pos.lerp(goal, 0.4)
 		rot = rot.slerp(_target_rot, 0.4)
 	global_transform = Transform3D(Basis(rot), pos)
+
+
+func _end_prediction() -> void:
+	_pred_left = 0.0
+	_lead = minf(_pred_delay, 0.25)
+
+
+# while I keep the ball, draw it in front of my own player so it follows with no delay
+func _draw_at_my_feet(delta: float) -> bool:
+	var id := str(multiplayer.get_unique_id())
+	if _dribbler != id:
+		return false
+	var me := get_node_or_null("../Players/" + id) as CharacterBody3D
+	if me == null or me.global_position.distance_to(_target_pos) > 4.0:
+		return false
+	var ahead := clampf(float(me.ball_distance), 0.3, DRIBBLE_DISTANCE)
+	var goal := me.global_position - me.global_transform.basis.z * ahead
+	goal.y = _target_pos.y
+	var pos := global_position.lerp(_inside_pitch(goal), 1.0 - exp(-20.0 * delta))
+	var rot := Quaternion(global_transform.basis)
+	var moved := Vector3(pos.x - global_position.x, 0.0, pos.z - global_position.z)
+	if moved.length() > 0.001:
+		rot = Quaternion(Vector3.UP.cross(moved).normalized(), moved.length() / RADIUS) * rot
+	global_transform = Transform3D(Basis(rot.normalized()), pos)
+	_lead = 0.0
+	return true
 
 
 func _inside_pitch(p: Vector3) -> Vector3:
@@ -624,9 +684,13 @@ func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: Str
 	_snap_age = 0.0
 	# the server has applied our kick (faster than any dribble): follow it again,
 	# drawn ahead by the delay so the ball doesn't jump backwards
-	if _pred_left > 0.0 and vel.length() > 11.5 and vel.normalized().dot(_pred_dir) > 0.8:
-		_pred_left = 0.0
-		_lead = minf(_pred_time, 0.25)
+	if _pred_left > 0.0:
+		if _pred_delay == 0.0:
+			if vel.length() > 11.5 and vel.normalized().dot(_pred_dir) > 0.8:
+				_pred_delay = maxf(_pred_time, 0.01)
+				_pred_left = STEER_TIME + 0.4
+		elif holder != "" or vel.normalized().dot(_pred_vel.normalized()) < 0.3:
+			_end_prediction()   # caught, blocked or bounced on the server
 
 
 @rpc("authority", "call_local", "unreliable")

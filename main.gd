@@ -849,6 +849,8 @@ func _on_peer_connected(id: int) -> void:
 
 func _send_match_state(peer_id: int) -> void:
 	_set_match_state.rpc_id(peer_id, match_minutes, goal_limit, time_remaining, blue_score, orange_score, match_active, match_over)
+	if prematch:   # joined during the countdown: give them the locker room too
+		_start_prematch.rpc_id(peer_id)
 
 
 func _begin_prematch() -> void:

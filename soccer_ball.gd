@@ -16,6 +16,7 @@ var _model: Node3D = null
 var _squash := 0.0
 var _squash_time := 0.0
 const SERVER_KICK_RANGE := 4.5  # a bit bigger than the client check, to allow for lag
+const LAG_WINDOW := 0.3       # a player with a slow connection sees the ball this far in the past
 const MAX_SPEED := 34.0
 const RADIUS := 0.32
 const PLAYER_RADIUS := 0.4
@@ -183,6 +184,9 @@ func _physics_process(_delta: float) -> void:
 			_lock_left -= _delta
 			if _lock_left <= 0.0:
 				_locker = ""
+		_history.append(global_position)
+		while _history.size() > int(Engine.physics_ticks_per_second * LAG_WINDOW):
+			_history.pop_front()
 		_roll_and_touch(_delta)
 		_sound_cooldown -= _delta
 		_frame_cooldown -= _delta
@@ -219,6 +223,7 @@ var _pred_time := 0.0
 var _pred_vel := Vector3.ZERO
 var _pred_dir := Vector3.ZERO
 var _mute_echo_until := 0
+var _history: Array[Vector3] = []   # host: where the ball was during the last LAG_WINDOW
 var _pred_spin := 0.0
 var _pred_turn := 0.0     # steering left, same limits as the server
 var _pred_lift := 0.0
@@ -354,6 +359,8 @@ func _roll_and_touch(delta: float) -> void:
 			var last: Vector3 = _player_pos.get(p.name, pos)
 			var measured := (pos - last) / delta
 			measured.y = 0.0
+			if measured.length() > 40.0:
+				measured = Vector3.ZERO   # teleported (kickoff), not running
 			var pv: Vector3 = _player_vel.get(p.name, Vector3.ZERO)
 			pv = pv.lerp(measured.limit_length(20.0), 1.0 - pow(0.65, delta * 60.0))
 			_player_pos[p.name] = pos
@@ -575,7 +582,7 @@ func bot_tackle(player: Node3D, direction: Vector3) -> void:
 
 
 func _apply_tackle(player: Node3D, direction: Vector3) -> void:
-	if player == null or player.global_position.distance_to(global_position) > 3.2:
+	if player == null or not _was_near(player, 3.2):
 		return
 	# a second player tackles right after the first: nobody wins, the ball flies off
 	if _take_left > TAKE_TIME - CLASH_WINDOW and _dribbler != "" and _dribbler != str(player.name):
@@ -729,10 +736,23 @@ func bot_kick(player: Node3D, direction: Vector3, power: float, curve: float = 0
 		_apply_kick(player, 0, direction, power, curve, exact)
 
 
+# in range now, or (for people, not bots) where the ball was a moment ago on their screen
+func _was_near(player: Node3D, reach: float) -> bool:
+	var p := player.global_position
+	if p.distance_to(global_position) <= reach:
+		return true
+	if player.is_bot:
+		return false
+	for past in _history:
+		if p.distance_to(past) <= reach:
+			return true
+	return false
+
+
 func _apply_kick(player: Node3D, sender: int, direction: Vector3, power: float, curve: float, exact: bool = false) -> void:
 	if player == null or not can_play(str(player.name)):
 		return
-	if player.global_position.distance_to(global_position) > SERVER_KICK_RANGE:
+	if not _was_near(player, SERVER_KICK_RANGE):
 		return
 	if direction.length() < 0.001:
 		return
@@ -812,7 +832,7 @@ func request_lift() -> void:
 	var off := global_position - player.global_position
 	var height := off.y
 	off.y = 0.0
-	if off.length() > LIFT_RANGE or height > 1.2:
+	if not _was_near(player, LIFT_RANGE) or height > 1.2:
 		return
 	var runner: Vector3 = _player_vel.get(player.name, Vector3.ZERO)
 	runner.y = 0.0
@@ -882,6 +902,7 @@ func _track_turn(player_name: String, vel: Vector3, delta: float) -> void:
 
 
 func reset_ball() -> void:
+	_history.clear()
 	_end_ghost()
 	_take_left = 0.0
 	_last_holder = ""

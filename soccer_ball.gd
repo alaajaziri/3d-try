@@ -222,6 +222,10 @@ var _pred_left := 0.0     # > 0: showing our own kick before the server answers
 var _pred_time := 0.0
 var _pred_vel := Vector3.ZERO
 var _pred_dir := Vector3.ZERO
+var _sim := Vector3.ZERO   # where this PC thinks the ball is
+var _fix := Vector3.ZERO   # correction still being smoothed out
+var _mode := -1
+var _kick_ms := 0
 var _mute_echo_until := 0
 var _history: Array[Vector3] = []   # host: where the ball was during the last LAG_WINDOW
 var _pred_spin := 0.0
@@ -236,8 +240,18 @@ func predict_kick(direction: Vector3, power: float, curve: float = 0.0) -> void:
 		return
 	var pace := clampf(power, 0.0, MAX_SPEED)
 	_pred_dir = direction.normalized()
-	_pred_vel = _pred_dir * pace * _loft_boost(_pred_dir)
-	_pred_left = 0.8   # give up if the server never confirms
+	# same sums as _apply_kick, so the guess matches what the server will do
+	var incoming := _target_vel
+	var along := incoming.dot(_pred_dir)
+	if along < 0.0:
+		incoming -= _pred_dir * along
+	var me := _local_player()
+	var runner := Vector3.ZERO if me == null else Vector3(me.velocity.x, 0.0, me.velocity.z)
+	_pred_vel = (_pred_dir * pace + incoming * 0.25 + runner * 0.3).limit_length(MAX_SPEED) * _loft_boost(_pred_dir)
+	_sim = global_position
+	_fix = Vector3.ZERO
+	_kick_ms = Time.get_ticks_msec()
+	_pred_left = 0.5   # give up if the server never confirms
 	_pred_spin = clampf(curve, -1.0, 1.0) * CURVE_STRENGTH
 	_pred_turn = MAX_TURN
 	_pred_lift = MAX_LIFT * FASTER
@@ -250,8 +264,15 @@ func predict_kick(direction: Vector3, power: float, curve: float = 0.0) -> void:
 
 # kicker's own PC: bend our predicted shot right away (same sums as request_steer)
 func predict_steer(mouse: Vector2) -> void:
-	if multiplayer.is_server() or _pred_left <= 0.0:
+	if multiplayer.is_server():
 		return
+	if _pred_left <= 0.0:
+		# the server already confirmed the kick: start guessing again from its latest speed
+		var since := (Time.get_ticks_msec() - _kick_ms) / 1000.0
+		if _kick_ms == 0 or since >= STEER_TIME:
+			return
+		_pred_vel = _target_vel
+		_pred_left = STEER_TIME - since
 	var turn := clampf(mouse.x * STEER_TURN, -_pred_turn, _pred_turn)
 	_pred_turn -= absf(turn)
 	_pred_vel = _pred_vel.rotated(Vector3.UP, -turn)
@@ -261,32 +282,35 @@ func predict_steer(mouse: Vector2) -> void:
 		_pred_vel.y += lift
 
 
+# Where the ball is drawn = where this PC thinks it is (_sim) + what is left of the last
+# correction (_fix). So switching between our guess and the server never makes it jump.
 func _client_move(delta: float) -> void:
 	_snap_age += delta
-	var pos := global_position
 	var rot := Quaternion(global_transform.basis)
-	if _pred_left > 0.0:
+	var feet = null if _pred_left > 0.0 else _feet_goal()
+	var mode := 1 if _pred_left > 0.0 else (2 if feet != null else 0)
+	var switched := mode != _mode
+	_mode = mode
+	if mode == 1:
 		_pred_left -= delta
 		_pred_time += delta
 		if _pred_spin != 0.0 and Vector2(_pred_vel.x, _pred_vel.z).length() >= 3.0:
-			var grip := 0.55 if pos.y < RADIUS + 0.08 else FASTER
+			var grip := 0.55 if _sim.y < RADIUS + 0.08 else FASTER
 			_pred_vel = _pred_vel.rotated(Vector3.UP, -_pred_spin * grip * delta)
 			_pred_spin *= exp(-CURVE_FADE * delta)
 		_pred_vel.y -= 9.8 * GRAVITY_SCALE * delta
 		_pred_vel *= 1.0 - (linear_damp + 0.1) * delta
-		if pos.y < RADIUS + 0.08:
+		if _sim.y < RADIUS + 0.08:
 			var flat := Vector3(_pred_vel.x, 0.0, _pred_vel.z).move_toward(Vector3.ZERO, ROLL_FRICTION * delta)
 			_pred_vel = Vector3(flat.x, _pred_vel.y, flat.z)
-		pos += _pred_vel * delta
-		if pos.y < RADIUS:
-			pos.y = RADIUS
+		_sim += _pred_vel * delta
+		if _sim.y < RADIUS:
+			_sim.y = RADIUS
 			_pred_vel.y = bounce_speed(absf(_pred_vel.y))
-		pos = _inside_pitch(pos)
-		# confirmed and the steering time is over: go back to following the server
-		if _pred_delay > 0.0 and _pred_time >= maxf(STEER_TIME, _pred_delay) + 0.1:
-			_end_prediction()
-	elif _draw_at_my_feet(delta):
-		return
+		_sim = _inside_pitch(_sim)
+	elif mode == 2:
+		_lead = 0.0
+		_sim = feet if switched else _sim.lerp(feet, 1.0 - exp(-20.0 * delta))
 	else:
 		var t := minf(_snap_age, 0.1) + _lead
 		_lead = move_toward(_lead, 0.0, delta * 0.25)
@@ -295,9 +319,20 @@ func _client_move(delta: float) -> void:
 			goal.y -= 4.9 * GRAVITY_SCALE * t * t
 		goal.y = maxf(goal.y, minf(_target_pos.y, RADIUS))
 		goal = _inside_pitch(goal)
-		pos = goal if pos.distance_to(goal) > 12.0 else pos.lerp(goal, 0.4)
+		_sim = goal if switched or _sim.distance_to(goal) > 12.0 else _sim.lerp(goal, 0.4)
 		rot = rot.slerp(_target_rot, 0.4)
-	global_transform = Transform3D(Basis(rot), pos)
+	# a kickoff reset is a real jump, everything else glides
+	var reset := _target_pos.distance_to(START_POS) < 1.0 and _target_vel.length() < 8.0 and mode == 0
+	if reset:
+		_fix = Vector3.ZERO
+	elif switched and mode != 1:
+		_fix = global_position - _sim
+	_fix *= exp(-9.0 * delta)
+	var pos := _sim + _fix
+	var moved := Vector3(pos.x - global_position.x, 0.0, pos.z - global_position.z)
+	if mode != 0 and moved.length() > 0.001:
+		rot = Quaternion(Vector3.UP.cross(moved).normalized(), moved.length() / RADIUS) * rot
+	global_transform = Transform3D(Basis(rot.normalized()), pos)
 
 
 func _end_prediction() -> void:
@@ -305,26 +340,23 @@ func _end_prediction() -> void:
 	_lead = minf(_pred_delay, 0.25)
 
 
-# while I keep the ball, draw it in front of my own player so it follows with no delay
-func _draw_at_my_feet(delta: float) -> bool:
-	var id := str(multiplayer.get_unique_id())
-	if _dribbler != id:
-		return false
-	var me := get_node_or_null("../Players/" + id) as CharacterBody3D
+func _local_player() -> CharacterBody3D:
+	return get_node_or_null("../Players/" + str(multiplayer.get_unique_id())) as CharacterBody3D
+
+
+# while I keep the ball, it is drawn in front of my own player so it follows with no delay
+func _feet_goal():
+	if _dribbler != str(multiplayer.get_unique_id()):
+		return null
+	var me := _local_player()
 	if me == null or me.global_position.distance_to(_target_pos) > 4.0:
-		return false
+		return null
+	if Vector2(me.velocity.x, me.velocity.z).length() > SPRINT_MIN:
+		return null   # sprinting: the server lets the ball run ahead
 	var ahead := clampf(float(me.ball_distance), 0.3, DRIBBLE_DISTANCE)
 	var goal := me.global_position - me.global_transform.basis.z * ahead
 	goal.y = _target_pos.y
-	var pos := global_position.lerp(_inside_pitch(goal), 1.0 - exp(-20.0 * delta))
-	var rot := Quaternion(global_transform.basis)
-	var moved := Vector3(pos.x - global_position.x, 0.0, pos.z - global_position.z)
-	if moved.length() > 0.001:
-		rot = Quaternion(Vector3.UP.cross(moved).normalized(), moved.length() / RADIUS) * rot
-	global_transform = Transform3D(Basis(rot.normalized()), pos)
-	_lead = 0.0
-	return true
-
+	return _inside_pitch(goal)
 
 func _inside_pitch(p: Vector3) -> Vector3:
 	return Vector3(clampf(p.x, -21.6, 21.6), p.y, clampf(p.z, -37.5, 37.5))
@@ -687,18 +719,20 @@ func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: Str
 	_lifter = lifter
 	_target_pos = pos
 	_target_rot = rot
+	var old_vel := _target_vel
 	_target_vel = vel
 	_snap_age = 0.0
 	# the server has applied our kick (faster than any dribble): follow it again,
 	# drawn ahead by the delay so the ball doesn't jump backwards
 	if _pred_left > 0.0:
 		if _pred_delay == 0.0:
-			if vel.length() > 11.5 and vel.normalized().dot(_pred_dir) > 0.8:
+			# our kick has arrived (soft ones too): the speed changed towards where we aimed
+			if vel.length() > 4.0 and (vel - old_vel).length() > 3.0 and vel.normalized().dot(_pred_dir) > 0.8:
 				_pred_delay = maxf(_pred_time, 0.01)
-				_pred_left = STEER_TIME + 0.4
+				_end_prediction()
 		elif holder != "" or vel.normalized().dot(_pred_vel.normalized()) < 0.3:
+			_kick_ms = 0
 			_end_prediction()   # caught, blocked or bounced on the server
-
 
 @rpc("authority", "call_local", "unreliable")
 func _play_sound(sound: String, strength: float) -> void:

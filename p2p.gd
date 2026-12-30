@@ -5,7 +5,7 @@ extends Node
 signal ready_to_start(code: String)   # multiplayer peer is set: build the world now
 signal failed(message: String)
 
-const SIGNAL_URL := "wss://unrealball-signal.onrender.com"   # change to your signaling service
+const SIGNAL_URL := "wss://the-after-ball.onrender.com"
 const ICE := {"iceServers": [{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]}
 const SERVER_TIMEOUT := 70.0    # a free Render service can take a while to wake up
 const LINK_TIMEOUT := 25.0

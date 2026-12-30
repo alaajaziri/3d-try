@@ -264,21 +264,6 @@ func predict_kick(direction: Vector3, power: float, curve: float = 0.0) -> void:
 	_mute_echo_until = Time.get_ticks_msec() + 1000   # don't play it twice
 
 
-# kicker's own PC: bend our predicted shot right away (same sums as request_steer)
-func predict_steer(mouse: Vector2) -> void:
-	if multiplayer.is_server():
-		return
-	if _pred_left <= 0.0:
-		return   # not guessing any more: the server's path shows the steering
-	var turn := clampf(mouse.x * STEER_TURN, -_pred_turn, _pred_turn)
-	_pred_turn -= absf(turn)
-	_pred_vel = _pred_vel.rotated(Vector3.UP, -turn)
-	if global_position.y > RADIUS + 0.15:
-		var lift := clampf(-mouse.y * STEER_LIFT * FASTER, -_pred_lift, _pred_lift)
-		_pred_lift -= absf(lift)
-		_pred_vel.y += lift
-
-
 # Where the ball is drawn = where this PC thinks it is (_sim) + what is left of the last
 # correction (_fix). So switching between our guess and the server never makes it jump.
 func _client_move(delta: float) -> void:
@@ -744,8 +729,7 @@ func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: Str
 			# our kick has arrived (soft ones too): the speed changed towards where we aimed
 			if vel.length() > 4.0 and (vel - old_vel).length() > 3.0 and vel.normalized().dot(_pred_dir) > 0.8:
 				_pred_delay = maxf(_pred_time, 0.01)
-				# keep one unbroken path while the shot can still be steered
-				_pred_left = maxf(STEER_TIME - _pred_time, 0.05)
+				_end_prediction()   # from here only the server's path, so steering never gets undone
 		elif holder != "" or Vector2(vel.x, vel.z).normalized().dot(Vector2(_pred_vel.x, _pred_vel.z).normalized()) < 0.3:
 			_end_prediction()   # caught, blocked or bounced on the server
 

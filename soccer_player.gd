@@ -216,7 +216,6 @@ func _update_steer(delta: float) -> void:
 		_stop_steer()
 		return
 	if steer_mouse != Vector2.ZERO:
-		ball.predict_steer(steer_mouse)
 		ball.request_steer.rpc_id(1, steer_mouse)
 		steer_mouse = Vector2.ZERO
 

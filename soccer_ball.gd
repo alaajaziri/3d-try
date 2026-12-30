@@ -269,12 +269,7 @@ func predict_steer(mouse: Vector2) -> void:
 	if multiplayer.is_server():
 		return
 	if _pred_left <= 0.0:
-		# the server already confirmed the kick: start guessing again from its latest speed
-		var since := (Time.get_ticks_msec() - _kick_ms) / 1000.0
-		if _kick_ms == 0 or since >= STEER_TIME:
-			return
-		_pred_vel = _target_vel
-		_pred_left = STEER_TIME - since
+		return   # not guessing any more: the server's path shows the steering
 	var turn := clampf(mouse.x * STEER_TURN, -_pred_turn, _pred_turn)
 	_pred_turn -= absf(turn)
 	_pred_vel = _pred_vel.rotated(Vector3.UP, -turn)
@@ -296,6 +291,10 @@ func _client_move(delta: float) -> void:
 	if mode == 1:
 		_pred_left -= delta
 		_pred_time += delta
+		if _pred_left <= 0.0 and _pred_delay > 0.0:
+			_lead = minf(_pred_delay, 0.25)
+		if absf(_sim.x + _pred_vel.x * delta) > 21.6:
+			_pred_vel.x *= -0.6   # the side wall, which goes high above the fence
 		if _pred_spin != 0.0 and Vector2(_pred_vel.x, _pred_vel.z).length() >= 3.0:
 			var grip := 0.55 if _sim.y < RADIUS + 0.08 else FASTER
 			_pred_vel = _pred_vel.rotated(Vector3.UP, -_pred_spin * grip * delta)
@@ -745,9 +744,9 @@ func _sync_state(pos: Vector3, rot: Quaternion, holder: String = "", lifter: Str
 			# our kick has arrived (soft ones too): the speed changed towards where we aimed
 			if vel.length() > 4.0 and (vel - old_vel).length() > 3.0 and vel.normalized().dot(_pred_dir) > 0.8:
 				_pred_delay = maxf(_pred_time, 0.01)
-				_end_prediction()
-		elif holder != "" or vel.normalized().dot(_pred_vel.normalized()) < 0.3:
-			_kick_ms = 0
+				# keep one unbroken path while the shot can still be steered
+				_pred_left = maxf(STEER_TIME - _pred_time, 0.05)
+		elif holder != "" or Vector2(vel.x, vel.z).normalized().dot(Vector2(_pred_vel.x, _pred_vel.z).normalized()) < 0.3:
 			_end_prediction()   # caught, blocked or bounced on the server
 
 @rpc("authority", "call_local", "unreliable")

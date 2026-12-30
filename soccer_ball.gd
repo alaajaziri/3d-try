@@ -295,11 +295,11 @@ func _roll_and_touch(delta: float) -> void:
 			var measured := (pos - last) / delta
 			measured.y = 0.0
 			var pv: Vector3 = _player_vel.get(p.name, Vector3.ZERO)
-			pv = pv.lerp(measured.limit_length(20.0), 0.35)
+			pv = pv.lerp(measured.limit_length(20.0), 1.0 - pow(0.65, delta * 60.0))
 			_player_pos[p.name] = pos
 			_player_vel[p.name] = pv
 			var av: Vector3 = _aim_vel.get(p.name, Vector3.ZERO)
-			av = av.lerp(measured.limit_length(16.0), 0.14)
+			av = av.lerp(measured.limit_length(16.0), 1.0 - pow(0.86, delta * 60.0))
 			_aim_vel[p.name] = av
 			_track_turn(str(p.name), av, delta)
 			var off := global_position - pos

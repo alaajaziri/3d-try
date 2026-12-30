@@ -94,6 +94,55 @@ var _bot_slide_cd := 0.0
 var _master_bus := 0
 
 
+# ---- smooth movement of the players controlled by someone else ----
+const NET_DELAY := 0.1     # they are drawn this far in the past, between two updates
+var net_position: Vector3:
+	get: return position
+	set(value): _net_pos = value
+var net_rotation: Vector3:
+	get: return rotation
+	set(value): _net_rot = value
+var _net_pos := Vector3.ZERO
+var _net_rot := Vector3.ZERO
+var _net_snaps: Array = []   # [time, position, rotation]
+var _net_arrival := 0.0
+var _net_interval := 0.033
+
+
+func _on_net_update() -> void:
+	if multiplayer.is_server():   # the host moves the ball, so it uses the newest position
+		position = _net_pos
+		rotation = _net_rot
+		return
+	var now := Time.get_ticks_usec() / 1000000.0
+	var stamp := now
+	if not _net_snaps.is_empty():
+		_net_interval = lerpf(_net_interval, minf(now - _net_arrival, 0.1), 0.05)
+		# updates arrive in bunches: space them out evenly again
+		stamp = clampf(float(_net_snaps.back()[0]) + _net_interval, now - 0.08, now + 0.03)
+	_net_arrival = now
+	_net_snaps.append([stamp, _net_pos, _net_rot])
+	if _net_snaps.size() > 30:
+		_net_snaps.pop_front()
+
+
+func _smooth_remote() -> void:
+	if _net_snaps.is_empty():
+		return
+	var t := Time.get_ticks_usec() / 1000000.0 - NET_DELAY
+	while _net_snaps.size() > 1 and float(_net_snaps[1][0]) <= t:
+		_net_snaps.pop_front()
+	var a: Array = _net_snaps[0]
+	var b: Array = _net_snaps[1] if _net_snaps.size() > 1 else a
+	var k := clampf((t - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.001), 0.0, 1.0)
+	var from: Vector3 = a[1]
+	var to: Vector3 = b[1]
+	position = to if from.distance_to(to) > 4.0 else from.lerp(to, k)   # a respawn jumps
+	var r0: Vector3 = a[2]
+	var r1: Vector3 = b[2]
+	rotation = Vector3(lerp_angle(r0.x, r1.x, k), lerp_angle(r0.y, r1.y, k), lerp_angle(r0.z, r1.z, k))
+
+
 func _enter_tree() -> void:
 	# Only the peer whose id is the node name controls this player.
 	# The synchronizer is a child, so it must share the player's authority too.
@@ -113,6 +162,8 @@ func _ready() -> void:
 		_place_at_kickoff()
 	apply_team()
 	apply_name()
+	if not is_multiplayer_authority():
+		$Sync.synchronized.connect(_on_net_update)
 	if is_bot:
 		if multiplayer.is_server():
 			bot_brain = BOT_BRAIN.new()
@@ -654,6 +705,8 @@ func _kick_curve() -> float:
 
 # the aiming line, redrawn every frame while the lob button is held
 func _process(_delta: float) -> void:
+	if not is_multiplayer_authority() and not multiplayer.is_server():
+		_smooth_remote()
 	if aim_line == null:
 		return
 	var ball = get_node_or_null("../../Ball")
